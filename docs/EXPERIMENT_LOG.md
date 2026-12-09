@@ -1,59 +1,56 @@
-# Experiment, Diagnostic & Ablation Log — External LDL^T SMO
+# 实验、结构诊断与消融记录 — 外部 LDL^T SMO
 
-## 1. Stage 1 Discovery: Post-Order Elimination Tree Invariant
-- **Observation**: A minimal identity-permutation SMO probe with valid `parent[i] > i` passed `ValidateSmoResult` (`NCS_LDL_SMO_STRICT=1`), but hung indefinitely inside `SupernodalLDL::Factorize` (4 threads spinning at 400% CPU).
-- **Root Cause**: `SupernodalLDL` assumes `perm` and `parent` form a **true DFS post-order** (every subtree rooted at $j$ spans a contiguous index interval $[j - \text{sz}(j) + 1, j]$).
-- **Fix & Theorem**: Implemented Liu path-compression etree + subtree-size-sorted iterative DFS post-ordering. For every symmetrically completed 2×2 pivot pair $(k, k+1)$, $k$ is the unique child of $k+1$ in the etree, proving $(k, k+1)$ remains strictly adjacent with `parent[newK] == newK + 1` under any DFS post-order. Verified in `test_smo_unit.cpp` (`minDesc[i] == i - subSz[i] + 1`).
-
----
-
-## 2. Matrix Structural Profiling (`inspect_graph`)
-Graph diagnostics on LDL30 and 11 extra SuiteSparse real symmetric matrices revealed five distinct structural regimes:
-1. **Subdivided Degree-2 Chains**: `Spielman_k200` (2.687M rows, **99.992%** degree-2, only 202 core junctions), `Spielman_k300` (9.045M rows, **99.997%** degree-2, 302 core junctions).
-2. **Dense Arrowhead / Linking Constraints**: `boyd1` (93K rows, exactly 18 dense zero-diag hubs of degree 93,261; native SCOTCH blew up to 1.145B `factorNnz` and 98s `Fact`), `boyd2` (466K rows, 11 hubs + 186K degree-1 zero-diag leaves).
-3. **Multi-DOF Exact Twin Blocks**: `Cube_Coup_dt0/6` (2.16M rows, exact **4×** twin compression / **16×** edge reduction), `Long_Coup_dt0/6` (1.47M rows, **4×**), `Flan_1565` (1.56M rows, **3×**), `bcsstk17` (**2.1×**), `ex9` (**2.0×**).
-4. **Saddle-Point / Indefinite Zero-Diagonal Systems**: `nlpkkt80/120` (48.2% zero-diag 3D KKT grid), `mario002`/`darcy003` (40% zero-diag 2D Darcy), `aug3dcqp`, `ca/fl/pa/tx2010` & `cond-mat-2005` (100% zero-diag; native SCOTCH crashed on `fl2010` and failed on `tx2010`).
-5. **High-Degree 3D DFT & Correlation Graphs**: `Ga19/41`, `Si41/87` (`avgDeg = 43..80`), `mouse_gene` (`avgDeg = 641`, `maxDeg = 8031`, 2,072 components).
+## 1. Stage 1 关键发现：消去树严格 DFS 后序不变量
+- **现象**：仅满足 `parent[i] > i` 的恒等置换探针虽能通过 `ValidateSmoResult`（`NCS_LDL_SMO_STRICT=1`），但进入 `SupernodalLDL::Factorize` 后发生永久死锁（4 线程占满 400% CPU）。
+- **根因**：`SupernodalLDL` 隐式要求 `perm` 与 `parent` 构成消去树的**严格 DFS 后序**（任意以 $j$ 为根的子树必须占据连续编号区间 $[j - \text{sz}(j) + 1, j]$）。
+- **修复与定理**：实现 Liu 路径压缩消去树 + 按子树规模排序的迭代 DFS 后序（强制 2×2 伙伴排作末子节点），证明任意 2×2 主元对 $(k, k+1)$ 在后序重排后严格保持相邻且 `parent[newK] == newK + 1`。已在 `test_smo_unit.cpp` 中加入严格区间断言（`minDesc[i] == i - subSz[i] + 1`）。
 
 ---
 
-## 3. Iterative Optimization & Ablation Results (16 threads, EPYC 9T24)
+## 2. 矩阵结构画像（`inspect_graph`）
+对 `LDL30`、11 个额外对称矩阵及 32 个优化 KKT 矩阵的结构诊断揭示出 6 类典型图拓扑：
+1. **高比例 2 度细分链**：`Spielman_k200`（268.7 万行，99.992% 为 2 度点，核心交叉点仅 202 个）、`Spielman_k300`（904.5 万行，99.997% 为 2 度点）。
+2. **全局稠密箭头 / 耦合约束行**：`boyd1`（9.3 万行，18 行度为 93,261 的零对角耦合行，原生 SCOTCH 膨胀至 11.45 亿非零元、分解耗时 124s）、`boyd2`（46.6 万行，11 个稠密行 + 18.6 万个 1 度零对角叶）、`blockqp1`（6 万行，11 个全局行 + 2 万个独立三元组）。
+3. **多自由度精确孪生块**：`Cube_Coup_dt0/6`（216 万行，精确 **4×** 孪生压缩 / **16×** 边缩减）、`Long_Coup_dt0/6`（147 万行，**4×**）、`Flan_1565`（156 万行，**3×**）、`bcsstk17`（**2.1×**）。
+4. **稀疏鞍点与双零对角 OPF KKT**：`nlpkkt80/120`（48.2% 零对角 3D 网格）、`mario002`/`darcy003`（40% 零对角）、`TSOPF_FS_b300_c3`（74.4% 零对角 + 4.1 万度稠密耦合行）、`HTC_336`（53% 零对角 + 48% 1 度叶 + 1.48 万连通分量）。
+5. **障碍正则化内点法 KKT**：`c-64/67/70/71/72/73/c-big`（无结构零对角，但 99% 行存在弱正则化对角元，且大量 1 度边界松弛变量一对一挂在核心变量上，如 `c-73` 含 82,429 个）。
+6. **高平均度 3D DFT 与生物相关图**：`Ga19/41`、`Si41/87`（`avgDeg = 43..80`）、`mouse_gene`（`avgDeg = 641`、`maxDeg = 8031`）。
 
-### Iteration v1.0 -> v1.1 (Fixing 5 Root Causes)
-| Root Cause Identified in v1.0 | Fix in v1.1 | Measured Impact |
+---
+
+## 3. 迭代优化与消融实验（16 线程，AMD EPYC 9T24）
+
+### 迭代 v1.0 -> v1.1（攻克 5 大基础瓶颈）
+| v1.0 暴露根因 | v1.1 修复方案 | 实测收益 |
 |---|---|---|
-| High-degree graphs (`Ga19`, `Si41`, `mouse_gene`) over-coarsened to `n=135` (`dens=0.44..0.82`) causing `BipartiteMinVertexCover` to collapse (`wS=100%`) and fall back to naive degree sort | Density-guarded coarsening stop (`dens > 0.12` at `n<=1500`) + Direct Vertex-Separator Growing (`GrowVertexSeparatorDirect`) + strict balance filter (`min(wA,wB) >= 0.15*(wA+wB)`) + recursive ND on large separators | `Ga19As19H42` `Fact`: `160.6s -> 13.3s` (**12×**; beats SCOTCH 16.1s & METIS 16.8s); `Si41Ge41H72` `Fact`: `281.2s -> 26.0s` (**10.8×**; beats SCOTCH 30.4s & METIS 32.0s) |
-| 3D grid separators (`nlpkkt80`: `wS = 21,492` vs theoretical `12,800`) left jagged 2-cell staircases due to `maxBadMoves=350`, missing 1-sided FM, and `maxBandSize=6000` | Added 1-Sided Sheet-Flattening FM (`RefineVertexSeparator1Sided`), scaled 2-Sided FM negative-move budget up to 4500, expanded Wide-Band Dinic Flow to 24K nodes | `nlpkkt80`: `factorNnz` `2.53B -> 1.95B` (-23%), `numFlops` `23.5T -> 15.1T` (-36%), `Fact` `37.7s -> 24.7s` (**1.51× faster than SCOTCH**, beating METIS 26.1s) |
-| Pure sequential degree-2 chain elimination triggered `relaxSupernodes=2` to pack 164 chain columns into 164×164 dense zero panels (`Spielman_k200`: `452M` `factorNnz`) | Balanced binary-tree chain elimination down to chunk size `B` (`B=16`) | `Spielman_k200`: `factorNnz` `452M -> 69.6M` (-85%), `numFlops` `26.2B -> 0.72B` (-97%), `sup_height` `329 -> 14`, `Analyze` `5.62s -> 0.83s` (**6.8×**) |
-| MC64 dual update executed *after* augmenting `colToRow`, corrupting dual feasibility | Moved Duff-Koster dual update strictly *before* augmentation loop | Verified exact `maxScaled = 1.000` and `zeroDiagUnpaired = 0` on `mario002` and `nlpkkt80` |
+| 高平均度图（`Ga19`/`Si41`/`mouse_gene`）过度粗化至 `n=135`（密度 0.44–0.82），导致最小点覆盖坍塌退回按度排序 | 密度保护粗化停止（`n<=1500` 且 `dens>0.12`）+ 直接顶点分隔子生长 + 严格平衡过滤 + 大分隔子递归 ND | `Ga19As19H42` 分解 `160.6s -> 13.3s`（**12×**，反超 SCOTCH/METIS）；`Si41Ge41H72` 分解 `281.2s -> 26.0s`（**10.8×**） |
+| 3D 网格分隔子（`nlpkkt80`）存在锯齿状双层台阶 | 引入单向扫面平整 FM、扩大双向 FM 负增益预算至 4500、扩宽 Dinic 宽带流至 24K 节点 | `nlpkkt80`：`factorNnz` `2.53B -> 1.95B`（-23%），FLOPs `23.5T -> 15.1T`（-36%），分解提速 **1.51×** |
+| 纯顺序 2 度链消元触发 `relaxSupernodes=2` 将 164 列打成 164×164 稠密零块（`Spielman_k200` 4.52 亿非零元） | 平衡二叉树 2 度链约简至块长 `B=16` | `Spielman_k200`：`factorNnz` `452M -> 69.6M`（-85%），FLOPs -97%，`sup_height` `329 -> 14`，分析提速 **6.8×** |
+| MC64 对偶更新位于增广路径改写 `colToRow` 之后，破坏对偶可行性 | 严格先更新对偶变量再执行路径增广 | `mario002`/`nlpkkt80` 验证精确 `maxScaled = 1.000`、`zeroDiagUnpaired = 0` |
 
-### Iteration v1.1 -> v1.2 / v2.0 (Supernode Width, Pivoting Stability & V-Cycle)
-- **Diagnostic (`diag_gems`)**: Revealed why `ecology1` (-48% `factorNnz`) had slower `Solve` (113ms vs SCOTCH 57ms) and why `mario002` had 602 perturbations (`rel_res=6.8e-3`) despite exact MC64 (`minPairOff = 1.000`, `zeroDiagUnpaired = 0`): unconstrained `Halo-MD` fragmented leaves into 2×–3× too many narrow supernodes (`ecology1`: 113K vs 39K; `mario002`: 17.6K vs 9.5K, starving in-supernode Bunch-Kaufman pivoting).
-- **Connected-Front Halo-MD Ablation (`ecology1` & `mario002`)**:
-  - `ecology1`: `conn=0, L=120` (`n_sup=112K, Fact=271ms, Solve=112ms`) -> `conn=1, L=48` (`n_sup=23.7K, Fact=221ms, Solve=39.4ms`, **2.84× faster Solve**, beating SCOTCH 57ms & METIS 61ms!).
-  - `mario002`: `conn=0` (`n_sup=17.6K, perturb=602, rel_res=6.8e-3, Solve=82.6ms`) -> `conn=1` (`n_sup=6.7K..8.4K, perturb=76..199, rel_res=1.9e-12`, **9 orders of magnitude better accuracy**, `Fact=95ms, Solve=62ms`, beating SCOTCH & METIS!).
-- **Partition-Preserving V-Cycle + Band-Edge Guard + `maxImbal=0.58`**:
-  - Reduced `mouse_gene` `Analyze` from 36.2s -> 16.0s (1.55× faster than SCOTCH 24.8s) and RSS from 8.4 GB -> 2.8 GB.
-  - Improved unseen holdout `Flan_1565` (1.56M rows, 117M edges) to `Fact 1.18×`, `Solve 1.21×`, `Analyze 1.54×`, `numFlops -16%`, `RSS -1.8 GB`.
-  - Restored `maxImbal=0.58` to preserve irregular 3D cluster necks (`Ga19As19H42` `7.61T`, `Si41Ge41H72` `16.74T`).
-- **Full 30-Matrix `LDL30` Dedicated Cluster Verification (`worker01`, 16t, `JOBID=2349`)**:
-  - 30/30 completed cleanly with `ext_smo` v2.0 (native SCOTCH failed on `fl2010`); across all 29 comparable matrices: **Geomean `Analyze` 1.86×, `Factorize` 1.95×, `BackSolve` 1.46×, `Amort10` 2.00×**.
-  - Unseen XL highlights: `nlpkkt120` (3.54M rows) `Fact` `429.3s -> 244.0s` (**1.76×**), `Solve` **1.51×**, FLOPs **-44.4%**, RSS **-25.1 GB**; `Si87H76` `Fact` **1.70×**; `GAP-road` `Fact` **17.05×**; `Spielman_k400/k500/k600` `Fact` **3.04×/3.12×/4.59×**; `boyd1` `Fact` **5,800×**.
+### 迭代 v1.1 -> v2.0（超节点宽度、主元稳定性与 V-Cycle）
+- **根因诊断**：无约束 Halo-MD 在叶子内部产生 2×–3× 过多窄超节点（`ecology1` 113K vs 39K；`mario002` 17.6K vs 9.5K），既拖慢回代，又导致鞍点矩阵超节点内 Bunch-Kaufman 主元饥饿（`mario002` 602 扰动、残差 `6.8e-3`）。
+- **连通前沿 Halo-MD 消融**：
+  - `ecology1`：`n_sup` `112K -> 23.7K`，回代 `112ms -> 39.4ms`（**2.84×**，全面反超 SCOTCH/METIS）。
+  - `mario002`：`n_sup` `17.6K -> 8.4K`，扰动 `602 -> 199`，残差 `6.8e-3 -> 1.9e-12`（改善 9 个数量级）。
+- **保划分 V-Cycle + 宽带流边预算 + 独占节点 `LDL30` 全量验证（`worker01`，16 线程，`JOBID=2349`）**：
+  - 全部 30/30 顺利求解（原生 SCOTCH 在 `fl2010` 崩溃）；29 个可比矩阵几何平均：**`Analyze` 1.86×、`Factorize` 1.95×、`BackSolve` 1.46×、`Amort10` 2.00×**。
+  - 超大矩阵亮点：`nlpkkt120`（354 万阶）分解 `429.3s -> 244.0s`（**1.76×**）、回代 **1.51×**、FLOPs **-44.4%**、内存省 **25.1 GB**；`Si87H76` 分解 **1.70×**；`GAP-road` 分解 **17.05×**；`boyd1` 分解 **5,800×**。
 
 ---
 
-## 4. Iteration v2.0 -> v2.1: LP/NLP/QP/OPF Optimization KKT Suite (`OPT_KKT_32`)
-Downloaded 28 additional real symmetric indefinite optimization KKT matrices from SuiteSparse (`Schenk_IBMNA`, `GHS_indef`, `TSOPF`, `IPSO`, `Zaoui/kkt_power`) into `/data/shared/datasets/SuiteSparse/` alongside 5 existing KKT matrices (`nlpkkt80`, `nlpkkt120`, `boyd1`, `boyd2`, `aug3dcqp`), forming a 32-matrix main KKT suite (+ `nlpkkt120` XL).
+## 4. 迭代 v2.0 -> v2.1：LP/NLP/QP/OPF 优化 KKT 专项突破（`OPT_KKT_32`）
+从 SuiteSparse 新下载 28 个真实数值对称不定优化 KKT 矩阵（连同已有 5 个共 33 个）至 `/data/shared/datasets/SuiteSparse/`，对 v2.0 做深度诊断后锁定 4 个 KKT 专属根因：
 
-### Structural Diagnostics & 5 KKT Root Causes Exposed on v2.0
-1. **2×2 Block-Union Pattern Bloat (`patRat = 1.72×–3.10×`)**: Full `y -> pairPeer[y]` completion inflated `pat0` by 3.10× on `TSOPF_FS_b300_c3`, 2.96× on `ncvxqp7`, 2.21× on `HTC_336_4438`, 1.90× on `boyd2`, and 1.72× on `blockqp1`.
-2. **Asymmetric MC64 Costs on Long Cycles & Uncapped Dense Hubs**: Unsymmetrized `logRowMax[i] - log|A(i,j)|` yielded `logR != logC`, producing weak off-diagonal pairs (`9.7e-6`) and 43 unpaired zero-diag rows on `ncvxqp7` (`55` perturbations, `rel_res=6.1e+06`), and `maxScaled=3,190` on `TSOPF_FS_b300_c3`.
-3. **1-to-1 Degree-1 Bound-Slack Fragmentation on Barrier-Regularized IPM KKT (`c-64..c-big`)**: `c-73` had 82,429 degree-1 leaves attached 1-to-1 to core primal variables (`1leaf=82429, 2leaves=0`); peeling all leaves created `n_sup=47,669` (10× METIS), slowing BackSolve 4.5× despite 64% fewer `factorNnz`.
-4. **`blockqp1` Serialized Supernode Chain (`sup_height=1002` vs METIS `4`)**: Full 2×2 block completion homogenized all 20,000 triplets so relaxed supernode splitting chained 1,000 60-col chunks serially.
+1. **2×2 全块并集模式过度膨胀（`patRat = 1.72×–3.10×`）**：`TSOPF_FS_b300_c3` 膨胀 3.10×、`ncvxqp7` 2.96×、`HTC_336_4438` 2.21×、`boyd2` 1.90×、`blockqp1` 1.72×。
+2. **非对称 MC64 代价矩阵导致长圈缩放失真与稠密行失衡**：`ncvxqp7` 出现弱非对角配对（最低 `9.7e-6`）及 43 个未配对零对角行（55 扰动、残差 `6.1e+06`）；`TSOPF_FS_b300_c3` 稠密行未限幅导致 `maxScaled = 3,190`。
+3. **障碍正则化 IPM KKT 1 度松弛碎片化**：`c-73` 的 82,429 个 1 度叶全部一对一挂在核心变量上，全量前剥导致 `n_sup = 47,669`（METIS 仅 4,475），尽管 `nnzL` 少 64% 但回代慢 4.5×。
+4. **`blockqp1` 超节点树退化为串行链（`sup_height = 1002` vs METIS `4`）**：全块 2×2 补全令 2 万个独立三元组结构完全同质，触发松弛超节点切分成 1,000 级串行链。
 
-### Single-Factor Ablations Proving Each v2.1 Component
-- **Ablation 1 (`PAT0_HILO` vs `PAT2_DEF`)**: Removing redundant `y -> pairPeer[y]` expansion and ordering higher-degree first in 2×2 pairs immediately fixed `blockqp1` (`sup_height 1002 -> 4`, Fact `41.8 -> 16.2ms`, Solve `15.5 -> 1.29ms`, `-19.5% nnzL`), cut `TSOPF_FS_b300_c3` `nnzL` by `-41%` (`75.5M -> 44.3M`), `ncvxqp7` by `-30%`, `aug3dcqp` by `-33%`, and `HTC_336_4438` by `-63%`.
-- **Ablation 2 (`Pre-Ruiz` + `Zero-Diag Rescue` isolation)**: Pre-MC64 Symmetric Ruiz equilibration + unpaired zero-diag rescue dropped `ncvxqp7` perturbations `43 -> 3` and residual `2.7e+05 -> 1.2e-11` (16 orders of magnitude!), and cleared `OPF_10000` perturbations `1 -> 0` (`ir 2 -> 0`, Solve `7.5 -> 1.9ms`).
-- **Ablation 3 (`ZZ-Only Low-to-High Lift` + `Post-ND Front-Guarded Deg-1 Absorption`)**:
-  - Selective Low-to-High lift eliminated `TSOPF_FS_b300_c3` perturbations (`105 -> 0`, `48.2M nnzL` beating METIS `50.3M`) and `TSOPF_FS_b39_c30` (`1015 -> 2`, `res=5.3e-10`), while keeping `blockqp1` at `sup_height=4..5` and `HTC_336` at `0` perturbations (`5.08M nnzL` beating METIS `6.11M`).
-  - Post-ND front-guarded degree-1 leaf absorption (`upperCoreDeg <= 8`) slashed `n_sup` on `c-73` (`47,669 -> 8,173`, 5.8×), `c-big` (`48,397 -> 13,875`, 3.5×, beating METIS `33,348`), and `c-71` (`12,599 -> 5,274`, beating METIS `6,821`), while keeping FLOPs 34%–65% lower than METIS.
+### 单因子消融结论（奠定 v2.1 最终架构）
+- **消融 1（去除冗余 `y -> pairPeer[y]` 扩张）**：`blockqp1` 树高立刻由 `1002 -> 4..5`、分解提速 2.6×、回代提速 12×；`TSOPF_FS_b300_c3` `nnzL` 降 41%；`ncvxqp7` 降 30%；`aug3dcqp` 降 33%；`HTC_336` 降 63%。
+- **消融 2（前置对称 Ruiz + 零对角补配对）**：`ncvxqp7` 扰动从 `43 -> 3..4`、残差改善 16 个数量级；`OPF_10000` 扰动清零（`2 -> 0`）、IR 清零（`2 -> 0`），回代提速 4×。
+- **消融 3（DIAG-FIRST ZN + 仅 ZZ 低到高提升 + Post-ND 前沿吸收）**：
+  - `TSOPF_FS_b300_c3` 扰动 `105 -> 0`（`48.2M nnzL`，反超 METIS `50.3M`）；`HTC_336_4438` 降至 `5.08M nnzL`（反超 METIS `6.11M`，0 扰动）；
+  - Post-ND 1 度吸收（`upperCoreDeg <= 8`）将 `c-73` 的 `n_sup` 由 `47,669 -> 8,173`（5.8×）、`c-big` 由 `48,397 -> 13,875`（3.5×，2.4× 优于 METIS）、`c-71` 由 `12,599 -> 5,274`（优于 METIS），同时保住 FLOPs 比 METIS 低 34%–65%。
+- **独占节点 `worker01` 最终验收（`JOBID=2358`，16 线程）**：32 矩阵 KKT 几何平均对比原生 SCOTCH 实现 `Analyze` **2.38×**、`Factorize` **1.33×**、`BackSolve` **1.08×**、`Amort10` **1.69×**、`FLOPs` 降 **3.44×**；对比原生 METIS 实现 `Analyze` **1.82×**、`Factorize` **1.03×**、`Amort10` **1.25×**（28/32 胜出）、`FLOPs` 降 **1.29×**；32/32 位精确确定性通过。

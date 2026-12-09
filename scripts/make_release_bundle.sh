@@ -7,7 +7,7 @@ VER="${1:-$(cat "${ROOT_DIR}/VERSION" | tr -d '[:space:]')}"
 REL_DIR="${ROOT_DIR}/releases/${VER}"
 mkdir -p "${REL_DIR}"
 
-# Generate SHA256SUMS for core delivery headers, adapter, build & test scripts
+# 为核心交付头文件、适配层、构建与测试脚本生成 SHA256SUMS
 (
     cd "${ROOT_DIR}"
     sha256sum \
@@ -26,41 +26,40 @@ mkdir -p "${REL_DIR}"
         > "${REL_DIR}/SHA256SUMS"
 )
 
-# Generate RELEASE_MANIFEST.md
 COMMIT_SHA="$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || echo "N/A")"
 COMMIT_FULL="$(git -C "${ROOT_DIR}" rev-parse HEAD 2>/dev/null || echo "N/A")"
 cat << EOF > "${REL_DIR}/RELEASE_MANIFEST.md"
-# Release Manifest — NCSolver External LDL^T SMO (${VER})
+# 发布清单（Release Manifest）— NCSolver 外部 LDL^T SMO (${VER})
 
-- **Version Tag**: \`${VER}\`
-- **Git Commit**: \`${COMMIT_FULL}\` (\`${COMMIT_SHA}\`)
-- **Generated At**: $(date -u "+%Y-%m-%d %H:%M:%S UTC")
-- **Build Contract**: \`-std=c++17 -O2/-O3 -Wall -Wextra -Werror\` (zero warnings, zero external dependencies)
-- **ABI Contract**: \`NcsLdlSmoExport.h\` v1 (\`NCS_LDL_SMO_MAGIC = 0x4E434C32\`), zero \`reserved[]\` access
+- **版本标签**：\`${VER}\`
+- **Git 提交**：\`${COMMIT_FULL}\`（\`${COMMIT_SHA}\`）
+- **生成时间**：$(date -u "+%Y-%m-%d %H:%M:%S UTC")
+- **编译契约**：\`-std=c++17 -O2/-O3 -Wall -Wextra -Werror\`（零警告、零第三方依赖）
+- **ABI 契约**：\`NcsLdlSmoExport.h\` v1（\`NCS_LDL_SMO_MAGIC = 0x4E434C32\`），零 \`reserved[]\` 访问
 
-## Core Source-Integration Files (Zero-Copy Internal Drop-in)
+## 宿主源码级零拷贝集成文件（核心头文件）
 - \`src/smo_types.hpp\`
 - \`src/smo_matching.hpp\`
 - \`src/smo_preprocess.hpp\`
 - \`src/smo_ordering.hpp\`
 - \`src/smo_driver.hpp\`
 
-## External Bypass Adapter & Verification Files
-- \`src/ncs_ext_smo.cpp\` & \`src/exports.map\`
+## 外部旁路适配层与验证工具
+- \`src/ncs_ext_smo.cpp\` 与 \`src/exports.map\`
 - \`build.sh\`
 - \`tests/test_smo_unit.cpp\`
-- \`bench/benchmark_smo.cpp\`, \`bench/run_smo_bench.py\`, \`bench/mtx_reader.hpp\`
+- \`bench/benchmark_smo.cpp\`、\`bench/run_smo_bench.py\`、\`bench/mtx_reader.hpp\`
 
-## Offline Integrity Check
+## 离线完整性校验命令
 \`\`\`bash
 sha256sum -c releases/${VER}/SHA256SUMS
 \`\`\`
 
-## Git Log Snapshot
+## Git 提交历史快照
 \`\`\`text
-$(git -C "${ROOT_DIR}" log -n 20 --stat --oneline 2>/dev/null || echo "No git history")
+$(git -C "${ROOT_DIR}" log -n 20 --stat --oneline 2>/dev/null || echo "无 Git 历史")
 \`\`\`
 EOF
 
 git -C "${ROOT_DIR}" log --graph --decorate --oneline --all > "${ROOT_DIR}/releases/GIT_HISTORY.md" 2>/dev/null || true
-echo "[OK] Generated release bundle metadata under ${REL_DIR}"
+echo "[OK] 已在 ${REL_DIR} 下生成中文发布清单与 SHA256SUMS"

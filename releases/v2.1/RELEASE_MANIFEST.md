@@ -1,31 +1,45 @@
-# Release Manifest — NCSolver External LDL^T SMO (v2.1)
+# 发布清单（Release Manifest）— NCSolver 外部 LDL^T SMO (v2.1)
 
-- **Version Tag**: `v2.1`
-- **Git Commit**: `14119e4e26e96075e3f4b4b60be93543e3371cfb` (`14119e4`)
-- **Generated At**: 2026-12-09 05:29:14 UTC
-- **Build Contract**: `-std=c++17 -O2/-O3 -Wall -Wextra -Werror` (zero warnings, zero external dependencies)
-- **ABI Contract**: `NcsLdlSmoExport.h` v1 (`NCS_LDL_SMO_MAGIC = 0x4E434C32`), zero `reserved[]` access
+- **版本标签**：`v2.1`
+- **Git 提交**：`e0ded5ca2f06fed05e4cb6701b91fb68e2403806`（`e0ded5c`）
+- **生成时间**：2026-12-09 08:44:14 UTC
+- **编译契约**：`-std=c++17 -O2/-O3 -Wall -Wextra -Werror`（零警告、零第三方依赖）
+- **ABI 契约**：`NcsLdlSmoExport.h` v1（`NCS_LDL_SMO_MAGIC = 0x4E434C32`），零 `reserved[]` 访问
 
-## Core Source-Integration Files (Zero-Copy Internal Drop-in)
+## 宿主源码级零拷贝集成文件（核心头文件）
 - `src/smo_types.hpp`
 - `src/smo_matching.hpp`
 - `src/smo_preprocess.hpp`
 - `src/smo_ordering.hpp`
 - `src/smo_driver.hpp`
 
-## External Bypass Adapter & Verification Files
-- `src/ncs_ext_smo.cpp` & `src/exports.map`
+## 外部旁路适配层与验证工具
+- `src/ncs_ext_smo.cpp` 与 `src/exports.map`
 - `build.sh`
 - `tests/test_smo_unit.cpp`
-- `bench/benchmark_smo.cpp`, `bench/run_smo_bench.py`, `bench/mtx_reader.hpp`
+- `bench/benchmark_smo.cpp`、`bench/run_smo_bench.py`、`bench/mtx_reader.hpp`
 
-## Offline Integrity Check
+## 离线完整性校验命令
 ```bash
 sha256sum -c releases/v2.1/SHA256SUMS
 ```
 
-## Git Log Snapshot
+## Git 提交历史快照
 ```text
+e0ded5c Docs: translate all v2.1 documentation and release manifest to Chinese
+ CHANGELOG.md                      |  68 +++++++-----------
+ README.md                         | 113 +++++++++++++++--------------
+ docs/EXPERIMENT_LOG.md            |  91 ++++++++++++------------
+ releases/GIT_HISTORY.md           |   3 +-
+ releases/v2.1/RELEASE_MANIFEST.md |  29 ++++----
+ releases/v2.1/REPORT.md           | 146 ++++++++++++++++++--------------------
+ scripts/make_release_bundle.sh    |  31 ++++----
+ 7 files changed, 236 insertions(+), 245 deletions(-)
+28d7bc6 Add v2.1 release manifest, SHA256SUMS and git history snapshot
+ releases/GIT_HISTORY.md           |  1 +
+ releases/v2.1/RELEASE_MANIFEST.md | 82 +++++++++++++++++++++++++++++++++++++++
+ releases/v2.1/SHA256SUMS          | 12 ++++++
+ 3 files changed, 95 insertions(+)
 14119e4 Release v2.1: LP/NLP/OPF KKT-optimized zero-dep C++17 LDL^T SMO core
  .gitignore                                         |    6 +
  CHANGELOG.md                                       |   54 +
