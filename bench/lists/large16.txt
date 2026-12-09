@@ -1,0 +1,16 @@
+nlpkkt120 /data/shared/datasets/SuiteSparse/Schenk/nlpkkt120.mtx.gz
+Cube_Coup_dt6 /data/shared/datasets/SuiteSparse/Janna/Cube_Coup_dt6.mtx.gz
+Cube_Coup_dt0 /data/shared/datasets/SuiteSparse/Janna/Cube_Coup_dt0.mtx.gz
+Long_Coup_dt0 /data/shared/datasets/SuiteSparse/Janna/Long_Coup_dt0.mtx.gz
+Long_Coup_dt6 /data/shared/datasets/SuiteSparse/Janna/Long_Coup_dt6.mtx.gz
+Ga41As41H72 /data/shared/datasets/SuiteSparse/PARSEC/Ga41As41H72.mtx.gz
+Si87H76 /data/shared/datasets/SuiteSparse/PARSEC/Si87H76.mtx.gz
+Si41Ge41H72 /data/shared/datasets/SuiteSparse/PARSEC/Si41Ge41H72.mtx.gz
+nlpkkt80 /data/shared/datasets/SuiteSparse/Schenk/nlpkkt80.mtx.gz
+CurlCurl_4 /data/shared/datasets/SuiteSparse/Bodendiek/CurlCurl_4.mtx.gz
+GAP-road /data/shared/datasets/SuiteSparse/GAP/GAP-road.mtx.gz
+Spielman_k600 /data/shared/datasets/SuiteSparse/FlowIPM22/Spielman_k600.mtx.gz
+Spielman_k500 /data/shared/datasets/SuiteSparse/FlowIPM22/Spielman_k500.mtx.gz
+CurlCurl_3 /data/shared/datasets/SuiteSparse/Bodendiek/CurlCurl_3.mtx.gz
+Spielman_k400 /data/shared/datasets/SuiteSparse/FlowIPM22/Spielman_k400.mtx.gz
+Spielman_k300 /data/shared/datasets/SuiteSparse/FlowIPM22/Spielman_k300.mtx.gz

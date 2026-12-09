@@ -1,0 +1,14 @@
+Ga19As19H42 /data/shared/datasets/SuiteSparse/PARSEC/Ga19As19H42.mtx.gz
+mouse_gene /data/shared/datasets/SuiteSparse/Belcastro/mouse_gene.mtx.gz
+CurlCurl_2 /data/shared/datasets/SuiteSparse/Bodendiek/CurlCurl_2.mtx.gz
+tx2010 /data/shared/datasets/SuiteSparse/DIMACS10/tx2010.mtx.gz
+Spielman_k200 /data/shared/datasets/SuiteSparse/FlowIPM22/Spielman_k200.mtx.gz
+ca2010 /data/shared/datasets/SuiteSparse/DIMACS10/ca2010.mtx.gz
+ecology1 /data/shared/datasets/SuiteSparse/McRae/ecology1.mtx.gz
+fl2010 /data/shared/datasets/SuiteSparse/DIMACS10/fl2010.mtx.gz
+mario002 /data/shared/datasets/SuiteSparse/GHS_indef/mario002.mtx.gz
+darcy003 /data/shared/datasets/SuiteSparse/GHS_indef/darcy003.mtx.gz
+pa2010 /data/shared/datasets/SuiteSparse/DIMACS10/pa2010.mtx.gz
+cond-mat-2005 /data/shared/datasets/SuiteSparse/Newman/cond-mat-2005.mtx.gz
+boyd2 /data/shared/datasets/SuiteSparse/GHS_indef/boyd2.mtx.gz
+boyd1 /data/shared/datasets/SuiteSparse/GHS_indef/boyd1.mtx.gz

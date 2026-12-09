@@ -1,0 +1,3 @@
+name,impl,n,nnz_upper,threads,nrhs,analyze_ms,fact_ms,solve_ms,tot1_ms,amort5_ms,amort10_ms,factor_nnz,num_flops,n_sup,sup_height,max_sup_sz,perturb_pivots,singularities,ir_steps,rel_res,rss_mb,det_exact
+nlpkkt80,native_SCOTCH,1062400,14883536,16,1,7473.692,38321.496,1034.089,46829.276,204251.615,401029.538,2472355318,23609051318725,21575,105,426,0,0,0,2.143e-15,21195.9,-1
+kkt_power,native_SCOTCH,2063494,8130343,16,1,8351.451,2231.677,165.043,10748.171,20335.050,32318.648,446893235,514847114036,45777,157,252,0,0,0,3.319e-16,4794.3,-1

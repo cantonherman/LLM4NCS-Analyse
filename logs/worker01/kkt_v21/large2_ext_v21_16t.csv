@@ -1,0 +1,3 @@
+name,impl,n,nnz_upper,threads,nrhs,analyze_ms,fact_ms,solve_ms,tot1_ms,amort5_ms,amort10_ms,factor_nnz,num_flops,n_sup,sup_height,max_sup_sz,perturb_pivots,singularities,ir_steps,rel_res,rss_mb,det_exact
+nlpkkt80,ext_smo,1062400,14883536,16,1,6300.426,26261.291,709.408,33271.125,141153.922,276007.418,1960179496,15043214230321,17046,108,309,0,0,0,1.114e-15,16431.2,1
+kkt_power,ext_smo,2063494,8130343,16,1,4060.797,2255.168,178.222,6494.187,16227.748,28394.700,396793279,644232809483,86380,112,221,0,0,0,2.903e-16,5097.0,1

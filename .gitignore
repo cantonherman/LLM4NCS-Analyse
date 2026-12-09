@@ -1,0 +1,6 @@
+*.so
+*.o
+tests/test_smo_unit
+bench/benchmark_smo
+bench/inspect_graph
+releases/*.tar.gz

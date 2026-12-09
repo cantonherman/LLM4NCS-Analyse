@@ -1,0 +1,3 @@
+name,impl,n,nnz_upper,threads,nrhs,analyze_ms,fact_ms,solve_ms,tot1_ms,amort5_ms,amort10_ms,factor_nnz,num_flops,n_sup,sup_height,max_sup_sz,perturb_pivots,singularities,ir_steps,rel_res,rss_mb,det_exact
+nlpkkt80,native_METIS,1062400,14883536,16,1,9714.010,27191.211,773.915,37679.136,149539.638,289365.267,2010218152,15746473748963,41072,86,426,0,0,0,2.166e-15,16939.8,-1
+kkt_power,native_METIS,2063494,8130343,16,1,14164.210,2537.637,188.979,16890.826,27797.288,41430.365,343453706,648650568775,108350,292,243,0,0,0,3.007e-16,3461.2,-1

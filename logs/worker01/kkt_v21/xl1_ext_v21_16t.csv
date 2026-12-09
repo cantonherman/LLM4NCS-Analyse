@@ -1,0 +1,2 @@
+name,impl,n,nnz_upper,threads,nrhs,analyze_ms,fact_ms,solve_ms,tot1_ms,amort5_ms,amort10_ms,factor_nnz,num_flops,n_sup,sup_height,max_sup_sz,perturb_pivots,singularities,ir_steps,rel_res,rss_mb,det_exact
+nlpkkt120,ext_smo,3542400,50194096,16,1,25078.889,246370.887,3541.936,274991.713,1274643.006,2524207.122,10077449136,169696456297132,54257,129,568,0,0,0,6.214e-16,81968.8,-1

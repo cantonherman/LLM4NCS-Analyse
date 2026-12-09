@@ -1,0 +1,11 @@
+G3_circuit /data/shared/datasets/SuiteSparse/AMD/G3_circuit.mtx.gz
+ex9 /data/shared/datasets/SuiteSparse/FIDAP/ex9.mtx.gz
+aug3dcqp /data/shared/datasets/SuiteSparse/GHS_indef/aug3dcqp.mtx.gz
+1138_bus /data/shared/datasets/SuiteSparse/HB/1138_bus.mtx.gz
+bcsstk17 /data/shared/datasets/SuiteSparse/HB/bcsstk17.mtx.gz
+Flan_1565 /data/shared/datasets/SuiteSparse/Janna/Flan_1565.mtx.gz
+finan512 /data/shared/datasets/SuiteSparse/Mulvey/finan512.mtx.gz
+rail_20209 /data/shared/datasets/SuiteSparse/Oberwolfach/rail_20209.mtx.gz
+cfd1 /data/shared/datasets/SuiteSparse/Rothberg/cfd1.mtx.gz
+thermal2 /data/shared/datasets/SuiteSparse/Schmid/thermal2.mtx.gz
+2cubes_sphere /data/shared/datasets/SuiteSparse/Um/2cubes_sphere.mtx.gz
