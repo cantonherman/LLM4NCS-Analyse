@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <limits>
 #include <numeric>
 #include <vector>
@@ -716,8 +715,8 @@ inline void RefineVertexSeparatorFM(const WeightedGraph& g, std::vector<uint8_t>
 // Ashcraft-Liu 3-layer Wide-Band Exact Min-Vertex-Cut Global Separator Refinement.
 inline void RefineSeparatorWideFlow(const WeightedGraph& g, std::vector<uint8_t>& part,
                                     int64_t& wA, int64_t& wB, int64_t& wS,
-                                    double maxImbal, int32_t maxBandSize = 24000,
-                                    int64_t maxBandEdges = 250000) {
+                                    double maxImbal, int32_t maxBandSize = 10000,
+                                    int64_t maxBandEdges = 80000) {
     const int32_t n = g.n;
     if (wS <= 0 || wA <= 0 || wB <= 0) return;
 
@@ -732,6 +731,7 @@ inline void RefineSeparatorWideFlow(const WeightedGraph& g, std::vector<uint8_t>
         }
     }
     const int32_t origSepCnt = static_cast<int32_t>(bandVerts.size());
+    const int32_t effBandCap = std::min<int32_t>(maxBandSize, origSepCnt * 6 + 64);
     if (origSepCnt < 4 || origSepCnt > maxBandSize / 2) return;
 
     int64_t estEdges = 0;
@@ -745,7 +745,7 @@ inline void RefineSeparatorWideFlow(const WeightedGraph& g, std::vector<uint8_t>
                 bandMap[v] = static_cast<int32_t>(bandVerts.size());
                 bandVerts.push_back(v);
                 estEdges += (g.ptr[v + 1] - g.ptr[v]);
-                if (static_cast<int32_t>(bandVerts.size()) > maxBandSize || estEdges > maxBandEdges) return;
+                if (static_cast<int32_t>(bandVerts.size()) > effBandCap || estEdges > maxBandEdges) return;
             }
         }
     }
@@ -1061,8 +1061,110 @@ inline void GrowVertexSeparatorDirect(const WeightedGraph& g, int32_t seedV, dou
     }
 }
 
-// Compute initial vertex separator on coarsest graph via BOTH GGGP+BipartiteMinCover AND GrowVertexSeparatorDirect!
+// Fast 2-way Edge-Cut FM refinement on coarse graphs before BipartiteMinVertexCover.
+// Smooths greedy GGGP protrusions so Koenig/Dinic min-vertex-cover extracts thinner planar separators.
+inline void RefineEdgeBisectionFM(const WeightedGraph& g, std::vector<uint8_t>& side,
+                                  double maxImbal, int32_t maxPasses = 2) {
+    const int32_t n = g.n;
+    if (n <= 4) return;
+    int64_t w0 = 0, w1 = 0;
+    int32_t maxVwgt = 1;
+    for (int32_t u = 0; u < n; ++u) {
+        if (side[u] == 0) w0 += g.vwgt[u];
+        else w1 += g.vwgt[u];
+        if (g.vwgt[u] > maxVwgt) maxVwgt = g.vwgt[u];
+    }
+    if (w0 <= 0 || w1 <= 0) return;
+
+    const int64_t lim = static_cast<int64_t>(maxImbal * static_cast<double>(g.totalWeight)) + maxVwgt;
+    std::vector<int64_t> gain(static_cast<size_t>(n), 0);
+    IndexedMaxHeap h0(n), h1(n);
+    std::vector<int32_t> locked(static_cast<size_t>(n), 0);
+    std::vector<int32_t> moved;
+    moved.reserve(static_cast<size_t>(n));
+
+    for (int32_t pass = 1; pass <= maxPasses; ++pass) {
+        int64_t cut = 0;
+        h0.Clear();
+        h1.Clear();
+        for (int32_t u = 0; u < n; ++u) {
+            int64_t ext = 0, inW = 0;
+            uint8_t su = side[u];
+            for (int64_t p = g.ptr[u]; p < g.ptr[u + 1]; ++p) {
+                if (side[g.adj[p]] != su) ext += g.ewgt[p];
+                else inW += g.ewgt[p];
+            }
+            gain[u] = ext - inW;
+            cut += ext;
+            if (ext > 0) {
+                if (su == 0) h0.PushOrUpdate(u, gain[u]);
+                else h1.PushOrUpdate(u, gain[u]);
+            }
+        }
+        cut /= 2;
+        int64_t bestCut = cut;
+        int64_t bestDiff = std::llabs(w0 - w1);
+        size_t bestPos = 0;
+        moved.clear();
+        int32_t negSteps = 0;
+
+        while (!h0.Empty() || !h1.Empty()) {
+            bool can0 = !h0.Empty() && (w1 + g.vwgt[h0.TopVertex()] <= lim) && (w0 > g.vwgt[h0.TopVertex()]);
+            bool can1 = !h1.Empty() && (w0 + g.vwgt[h1.TopVertex()] <= lim) && (w1 > g.vwgt[h1.TopVertex()]);
+            if (!can0 && !can1) break;
+            int32_t pickSide = -1;
+            if (can0 && can1) {
+                if (w0 > lim && w1 <= lim) pickSide = 0;
+                else if (w1 > lim && w0 <= lim) pickSide = 1;
+                else pickSide = (h0.TopKey() >= h1.TopKey()) ? 0 : 1;
+            } else {
+                pickSide = can0 ? 0 : 1;
+            }
+            int32_t u = (pickSide == 0) ? h0.PopMax() : h1.PopMax();
+            if (locked[u] == pass) continue;
+            locked[u] = pass;
+
+            int64_t gu = gain[u];
+            uint8_t oldS = side[u];
+            uint8_t newS = static_cast<uint8_t>(1 - oldS);
+            side[u] = newS;
+            if (oldS == 0) { w0 -= g.vwgt[u]; w1 += g.vwgt[u]; }
+            else { w1 -= g.vwgt[u]; w0 += g.vwgt[u]; }
+            cut -= gu;
+            moved.push_back(u);
+
+            for (int64_t p = g.ptr[u]; p < g.ptr[u + 1]; ++p) {
+                int32_t v = g.adj[p];
+                if (locked[v] == pass) continue;
+                int64_t delta = (side[v] == newS) ? (-2LL * g.ewgt[p]) : (2LL * g.ewgt[p]);
+                gain[v] += delta;
+                if (side[v] == 0) h0.PushOrUpdate(v, gain[v]);
+                else h1.PushOrUpdate(v, gain[v]);
+            }
+
+            int64_t curDiff = std::llabs(w0 - w1);
+            if (w0 <= lim && w1 <= lim && (cut < bestCut || (cut == bestCut && curDiff < bestDiff))) {
+                bestCut = cut;
+                bestDiff = curDiff;
+                bestPos = moved.size();
+                negSteps = 0;
+            } else if (gu < 0) {
+                if (++negSteps >= 32) break;
+            }
+        }
+
+        for (size_t k = moved.size(); k > bestPos; --k) {
+            int32_t u = moved[k - 1];
+            if (side[u] == 0) { side[u] = 1; w0 -= g.vwgt[u]; w1 += g.vwgt[u]; }
+            else { side[u] = 0; w1 -= g.vwgt[u]; w0 += g.vwgt[u]; }
+        }
+        if (bestPos == 0) break;
+    }
+}
+
+// Compute initial vertex separator on coarsest graph via BOTH GGGP+EdgeFM+BipartiteMinCover AND GrowVertexSeparatorDirect!
 inline void ComputeInitialSeparator(const WeightedGraph& g, uint64_t seed, double maxImbal,
+                                    bool edgeFmBeforeCover,
                                     std::vector<uint8_t>& bestPart,
                                     int64_t& bestWA, int64_t& bestWB, int64_t& bestWS) {
     const int32_t n = g.n;
@@ -1153,9 +1255,12 @@ inline void ComputeInitialSeparator(const WeightedGraph& g, uint64_t seed, doubl
     std::vector<uint8_t> candPart(static_cast<size_t>(n), 2);
 
     const double targetFracs[3] = {0.50, 0.45, 0.55};
-    const bool denseCoarse = (g.NumDirectedEdges() > 150000);
-    const int32_t nGggp = denseCoarse ? 2 : 6;
-    const int32_t nGrow = denseCoarse ? 4 : 6;
+    const int64_t dirEdges = g.NumDirectedEdges();
+    const bool denseCoarse = (dirEdges > 150000);
+    const bool veryDenseCoarse = (dirEdges > 500000);
+    const bool smallCoarse = (n < 120 && dirEdges < 4000);
+    const int32_t nGggp = veryDenseCoarse ? 1 : (denseCoarse ? 2 : (smallCoarse ? 3 : 4));
+    const int32_t nGrow = veryDenseCoarse ? 2 : (denseCoarse ? 3 : (smallCoarse ? 3 : 4));
 
     // Strategy A: GGGP + Exact Bipartite Min-Vertex-Cover (or fast greedy boundary if dense) + 2S/1S FM
     for (int32_t r = 0; r < nGggp; ++r) {
@@ -1197,6 +1302,7 @@ inline void ComputeInitialSeparator(const WeightedGraph& g, uint64_t seed, doubl
 
         int64_t wA = 0, wB = 0, wS = 0;
         if (!denseCoarse) {
+            if (edgeFmBeforeCover) RefineEdgeBisectionFM(g, side, maxImbal, 2);
             BipartiteMinVertexCover(g, side, candPart, wA, wB, wS);
         } else {
             // Fast O(|E|) boundary cover when coarse graph has >150K edges (e.g., mouse_gene)
@@ -1252,7 +1358,8 @@ struct BisectionResult {
 
 // Single multilevel vertex-separator bisection trial with density-guarded coarsening + 2S/1S FM + Wide-Flow!
 inline BisectionResult BisectMultilevelSingle(const WeightedGraph& g, uint64_t seed,
-                                              double maxImbal, bool enableWideFlow) {
+                                              double maxImbal, bool enableWideFlow,
+                                              bool wideFlowAllDepths, bool edgeFmBeforeCover) {
     BisectionResult res;
     if (g.n <= 4) return res;
 
@@ -1282,7 +1389,7 @@ inline BisectionResult BisectMultilevelSingle(const WeightedGraph& g, uint64_t s
 
     std::vector<uint8_t> part;
     int64_t wA = 0, wB = 0, wS = 0;
-    ComputeInitialSeparator(*cur, HashU64(seed ^ 0x55aa55aaULL), maxImbal, part, wA, wB, wS);
+    ComputeInitialSeparator(*cur, HashU64(seed ^ 0x55aa55aaULL), maxImbal, edgeFmBeforeCover, part, wA, wB, wS);
 
     const double fineAvgDeg = static_cast<double>(g.NumDirectedEdges()) / std::max<int32_t>(1, g.n);
     const bool isDenseFine = (fineAvgDeg > 120.0);
@@ -1298,8 +1405,9 @@ inline BisectionResult BisectMultilevelSingle(const WeightedGraph& g, uint64_t s
         int32_t s1Sweeps = isDenseFine ? 2 : ((lvl <= 2) ? 4 : 2);
         RefineVertexSeparatorFM(fineG, part, wA, wB, wS, maxImbal, fmPasses);
         RefineVertexSeparator1Sided(fineG, part, wA, wB, wS, maxImbal, s1Sweeps);
-        if (enableWideFlow && lvl <= 2) {
-            RefineSeparatorWideFlow(fineG, part, wA, wB, wS, maxImbal, 24000, 250000);
+        bool doFlow = enableWideFlow && (lvl <= 2 || (wideFlowAllDepths && lvl <= 4 && fineG.n <= 30000));
+        if (doFlow) {
+            RefineSeparatorWideFlow(fineG, part, wA, wB, wS, maxImbal, 10000, 80000);
             if (lvl == 0) {
                 RefineVertexSeparatorFM(fineG, part, wA, wB, wS, maxImbal, 2);
                 RefineVertexSeparator1Sided(fineG, part, wA, wB, wS, maxImbal, 2);
@@ -1311,7 +1419,7 @@ inline BisectionResult BisectMultilevelSingle(const WeightedGraph& g, uint64_t s
         RefineVertexSeparatorFM(g, part, wA, wB, wS, maxImbal, isDenseFine ? 2 : 4);
         RefineVertexSeparator1Sided(g, part, wA, wB, wS, maxImbal, isDenseFine ? 2 : 4);
         if (enableWideFlow) {
-            RefineSeparatorWideFlow(g, part, wA, wB, wS, maxImbal, 24000, 250000);
+            RefineSeparatorWideFlow(g, part, wA, wB, wS, maxImbal, 10000, 80000);
         }
     }
 
@@ -1368,7 +1476,7 @@ inline void RefineBisectionVCycle(const WeightedGraph& g, BisectionResult& best,
         RefineVertexSeparatorFM(fineG, curPart, wA, wB, wS, maxImbal, (lvl == 0) ? 3 : 2);
         RefineVertexSeparator1Sided(fineG, curPart, wA, wB, wS, maxImbal, (lvl <= 2) ? 4 : 2);
         if (enableWideFlow && lvl <= 1) {
-            RefineSeparatorWideFlow(fineG, curPart, wA, wB, wS, maxImbal, 24000, 250000);
+            RefineSeparatorWideFlow(fineG, curPart, wA, wB, wS, maxImbal, 10000, 80000);
             if (lvl == 0) RefineVertexSeparatorFM(fineG, curPart, wA, wB, wS, maxImbal, 2);
         }
     }
@@ -1383,14 +1491,14 @@ inline void RefineBisectionVCycle(const WeightedGraph& g, BisectionResult& best,
     }
 }
 
-// Boundary-aware Exact Minimum Degree with Supervariable Absorption + Optional Connected-Front Mode.
-// Connected-Front mode constrains elimination inside small leaves to grow a single contiguous front,
-// slashing supernode fragmentation (n_sup) by 2-3x and widening panels for BLAS-3 & Bunch-Kaufman pivoting!
+// Boundary-aware Exact Minimum Degree with Supervariable Absorption + Soft Front-Affinity.
+// Soft front-affinity (softFrontBonus > 0) gives active-front vertices a small degree bonus so leaves
+// sweep smoothly into cohesive supernodes (slashing n_sup) without bloating fill like hard connected mode!
 inline void OrderLeafHaloMD(const WeightedGraph& g,
                             int32_t nHalo, const std::vector<int32_t>& haloWgt,
                             const std::vector<int64_t>& haloPtr, const std::vector<int32_t>& haloIds,
                             const std::vector<int32_t>& localToCore, int32_t* outOrder,
-                            bool connectedMode = false) {
+                            int32_t softFrontBonus = 0) {
     const int32_t m = g.n;
     if (m <= 0) return;
     if (m == 1) {
@@ -1398,7 +1506,9 @@ inline void OrderLeafHaloMD(const WeightedGraph& g,
         return;
     }
 
-    if (m > 2500) {
+    const bool denseSkip = (m > 2500) ||
+                           (m > 180 && g.NumDirectedEdges() > static_cast<int64_t>(m) * (m - 1) * 18 / 100);
+    if (denseSkip) {
         std::vector<int32_t> ord(static_cast<size_t>(m));
         std::iota(ord.begin(), ord.end(), 0);
         std::sort(ord.begin(), ord.end(), [&](int32_t a, int32_t b) {
@@ -1444,14 +1554,18 @@ inline void OrderLeafHaloMD(const WeightedGraph& g,
         extDeg[u] = degSum;
     }
 
-    // In connectedMode: frontPQ holds vertices adjacent to the ALREADY-eliminated connected region;
-    // pq holds all unreached vertices. Picking from frontPQ whenever non-empty guarantees a SINGLE
-    // contiguous supernode chain per connected leaf!
     IndexedMaxHeap pq(m);
-    IndexedMaxHeap frontPQ(connectedMode ? m : 1);
     std::vector<uint8_t> inFront(static_cast<size_t>(m), 0);
+    const int64_t avgLeafDeg = (m > 0) ? (g.NumDirectedEdges() / m) : 0;
+    const int64_t bonus = (softFrontBonus > 0)
+        ? std::max<int64_t>(softFrontBonus, avgLeafDeg / 2)
+        : 0LL;
+    auto scoreOf = [&](int32_t v, bool isPrev) -> int64_t {
+        int64_t eff = extDeg[v] - (inFront[v] ? bonus : 0LL);
+        return -(eff * 4 + (inFront[v] ? 0 : 2) + (isPrev ? 0 : 1));
+    };
     for (int32_t u = 0; u < m; ++u) {
-        pq.PushOrUpdate(u, -(extDeg[u] * 2 + 1));
+        pq.PushOrUpdate(u, scoreOf(u, false));
     }
 
     std::vector<std::vector<int32_t>> elemVars;
@@ -1468,8 +1582,8 @@ inline void OrderLeafHaloMD(const WeightedGraph& g,
 
     int32_t outPos = 0;
 
-    while (!pq.Empty() || (connectedMode && !frontPQ.Empty())) {
-        int32_t p = (connectedMode && !frontPQ.Empty()) ? frontPQ.PopMax() : pq.PopMax();
+    while (!pq.Empty()) {
+        int32_t p = pq.PopMax();
         if (!aliveVar[p]) continue;
 
         aliveVar[p] = 0;
@@ -1479,8 +1593,7 @@ inline void OrderLeafHaloMD(const WeightedGraph& g,
 
         for (int32_t pv : prevFrontVars) {
             if (aliveVar[pv]) {
-                if (connectedMode && inFront[pv]) frontPQ.PushOrUpdate(pv, -(extDeg[pv] * 2 + 1));
-                else pq.PushOrUpdate(pv, -(extDeg[pv] * 2 + 1));
+                pq.PushOrUpdate(pv, scoreOf(pv, false));
             }
         }
         prevFrontVars.clear();
@@ -1584,7 +1697,6 @@ inline void OrderLeafHaloMD(const WeightedGraph& g,
                             if (varAdj[rep] == varAdj[cand] && varElems[rep] == varElems[cand]) {
                                 aliveVar[cand] = 0;
                                 pq.Remove(cand);
-                                if (connectedMode) frontPQ.Remove(cand);
                                 nodeWgt[rep] += nodeWgt[cand];
                                 members[rep].insert(members[rep].end(), members[cand].begin(), members[cand].end());
                                 members[cand].clear();
@@ -1625,15 +1737,8 @@ inline void OrderLeafHaloMD(const WeightedGraph& g,
                 }
             }
             extDeg[v] = deg;
-            if (connectedMode) {
-                if (!inFront[v]) {
-                    inFront[v] = 1;
-                    pq.Remove(v);
-                }
-                frontPQ.PushOrUpdate(v, -(deg * 2));
-            } else {
-                pq.PushOrUpdate(v, -(deg * 2));
-            }
+            inFront[v] = 1;
+            pq.PushOrUpdate(v, scoreOf(v, true));
             prevFrontVars.push_back(v);
         }
     }
@@ -1756,37 +1861,33 @@ inline Subproblem ExtractSubproblem(const Subproblem& parent, const std::vector<
 }
 
 struct NdConfig {
-    int32_t leafN = 40;
-    int64_t leafW = 52;
-    bool connectedLeaf = true;
+    int32_t leafN = 56;
+    int64_t leafW = 72;
+    int32_t softFrontBonus = 4;
     int32_t maxTrials0 = 8;
+    int32_t deepTrials = 2;
     bool enableVCycle = true;
+    bool wideFlowAllDepths = true;
+    bool edgeFmBeforeCover = true;
+    double maxImbal = 0.58;
+    bool has2x2 = false;
 };
 
-inline NdConfig LoadNdConfig(bool has2x2Pairs) {
+inline NdConfig BuildNdConfig(const SmoOptions& opts, bool has2x2Pairs) {
     NdConfig cfg;
-    if (has2x2Pairs) {
-        cfg.leafN = 40;
-        cfg.leafW = 56;
-    }
-    if (const char* s = std::getenv("NCS_EXT_SMO_LEAF_N")) {
-        int32_t v = std::atoi(s);
-        if (v >= 16 && v <= 1024) cfg.leafN = v;
-    }
-    if (const char* s = std::getenv("NCS_EXT_SMO_LEAF_W")) {
-        int64_t v = std::atoll(s);
-        if (v >= 16 && v <= 4096) cfg.leafW = v;
-    }
-    if (const char* s = std::getenv("NCS_EXT_SMO_CONNECTED")) {
-        cfg.connectedLeaf = (std::atoi(s) != 0);
-    }
-    if (const char* s = std::getenv("NCS_EXT_SMO_TRIALS0")) {
-        int32_t v = std::atoi(s);
-        if (v >= 1 && v <= 16) cfg.maxTrials0 = v;
-    }
-    if (const char* s = std::getenv("NCS_EXT_SMO_VCYCLE")) {
-        cfg.enableVCycle = (std::atoi(s) != 0);
-    }
+    cfg.has2x2 = has2x2Pairs;
+    cfg.leafN = has2x2Pairs ? std::max<int32_t>(std::clamp<int32_t>(opts.leafN, 16, 1024), 100)
+                            : std::clamp<int32_t>(opts.leafN, 16, 1024);
+    cfg.leafW = has2x2Pairs ? std::max<int64_t>(std::clamp<int64_t>(opts.leafW, 16, 4096), 120)
+                            : std::clamp<int64_t>(opts.leafW, 16, 4096);
+    cfg.softFrontBonus = has2x2Pairs ? std::min<int32_t>(std::clamp<int32_t>(opts.softFrontBonus, 0, 16), 2)
+                                     : std::clamp<int32_t>(opts.softFrontBonus, 0, 16);
+    cfg.maxTrials0 = std::clamp<int32_t>(opts.maxTrials0, 1, 16);
+    cfg.deepTrials = std::clamp<int32_t>(opts.deepTrials, 1, 4);
+    cfg.enableVCycle = opts.enableVCycle;
+    cfg.wideFlowAllDepths = opts.wideFlowAllDepths;
+    cfg.edgeFmBeforeCover = opts.edgeFmBeforeCover;
+    cfg.maxImbal = has2x2Pairs ? 0.55 : std::clamp<double>(opts.maxImbal, 0.51, 0.65);
     return cfg;
 }
 
@@ -1796,27 +1897,35 @@ inline void NestedDissectionRecursive(Subproblem sub, int32_t depth, uint64_t br
     const int32_t n = sub.g.n;
     if (n <= 0) return;
 
-    // Stopping criteria: leaf subgraph -> Connected-Front Boundary-Aware Halo-MD!
-    const bool isDenseSmall = (n <= 600 && sub.g.NumDirectedEdges() > static_cast<int64_t>(n) * (n - 1) * 45 / 100);
+    // Stopping criteria: leaf subgraph or dense near-clique -> Soft Front-Affinity Halo-MD!
+    const int64_t dirE = sub.g.NumDirectedEdges();
+    const bool isDenseSmall =
+        (n <= 600 && dirE > static_cast<int64_t>(n) * (n - 1) * 45 / 100) ||
+        (n <= 1500 && dirE > static_cast<int64_t>(n) * (n - 1) * 30 / 100);
     if (n <= cfg.leafN || sub.g.totalWeight <= cfg.leafW || depth >= 24 || isDenseSmall) {
-        const bool useConn = cfg.connectedLeaf && (sub.g.totalWeight <= cfg.leafW * 2);
-        OrderLeafHaloMD(sub.g, sub.nHalo, sub.haloWgt, sub.haloPtr, sub.haloIds, sub.localToCore, outOrder, useConn);
+        int32_t leafBonus = (sub.g.totalWeight <= cfg.leafW * 3) ? cfg.softFrontBonus : 0;
+        OrderLeafHaloMD(sub.g, sub.nHalo, sub.haloWgt, sub.haloPtr, sub.haloIds, sub.localToCore, outOrder, leafBonus);
         return;
     }
 
-    // Parallel multi-trial top-level bisection (guarded for dense high-avgDeg graphs like mouse_gene)
-    const double avgDeg = static_cast<double>(sub.g.NumDirectedEdges()) / std::max<int32_t>(1, n);
-    int32_t cap0 = (avgDeg > 200.0) ? 2 : ((avgDeg > 100.0) ? 4 : cfg.maxTrials0);
+    // Parallel multi-trial bisection (guarded for small & dense high-avgDeg graphs)
+    const double avgDeg = static_cast<double>(dirE) / std::max<int32_t>(1, n);
+    int32_t cap0 = (avgDeg > 200.0) ? 2 : ((avgDeg > 60.0) ? 4 : cfg.maxTrials0);
     int32_t nTrials = 1;
-    if (depth == 0 && n >= 1000) nTrials = std::min<int32_t>(std::max<int32_t>(1, availThreads), cap0);
-    else if (depth == 1 && n >= 2000) nTrials = std::min<int32_t>(std::max<int32_t>(1, availThreads), (avgDeg > 120.0) ? 1 : 4);
-    else if (depth == 2 && n >= 4000) nTrials = std::min<int32_t>(std::max<int32_t>(1, availThreads), (avgDeg > 120.0) ? 1 : 2);
-    else if (depth == 0 && n >= 200) nTrials = 3;
+    if (depth == 0 && n >= 2500) nTrials = std::min<int32_t>(std::max<int32_t>(1, availThreads), cap0);
+    else if (depth == 1 && n >= 3000) nTrials = std::min<int32_t>(std::max<int32_t>(1, availThreads), (avgDeg > 60.0) ? 1 : 4);
+    else if (depth == 2 && n >= 4000) nTrials = std::min<int32_t>(std::max<int32_t>(1, availThreads), (avgDeg > 60.0) ? 1 : 2);
+    else if (depth >= 3 && (cfg.has2x2 ? (n >= 2500) : (depth <= 4 && n >= 8000)) &&
+             avgDeg < 20.0 && cfg.deepTrials > 1) {
+        nTrials = cfg.deepTrials;
+    }
+    else if (depth == 0 && n >= 1200) nTrials = std::min<int32_t>(std::max<int32_t>(1, availThreads), 2);
 
-    // 0.58 balance gives irregular 3D clusters (Ga*/Si*/Long_Coup) freedom to find narrow necks
-    // while V-Cycle + FM keeps uniform 3D grids cleanly balanced.
-    const double maxImbal = 0.58;
-    const bool useWideFlow = (depth <= 3 && n >= 400 && avgDeg < 120.0);
+    const double maxImbal = cfg.maxImbal;
+    const bool useWideFlow = cfg.wideFlowAllDepths
+        ? ((cfg.has2x2 ? (n >= 2000) : (n >= 4000)) && avgDeg < 35.0 &&
+           (depth <= 3 || ((cfg.has2x2 || depth <= 5) && n <= 50000)))
+        : (depth <= 3 && n >= 2000 && avgDeg < 35.0);
 
     std::vector<BisectionResult> trials(static_cast<size_t>(nTrials));
     uint64_t baseSeed = HashU64((static_cast<uint64_t>(depth) << 40) ^ (branchId * 0x9e3779b97f4a7c15ULL) ^ 0x123456789abcdefULL);
@@ -1824,12 +1933,12 @@ inline void NestedDissectionRecursive(Subproblem sub, int32_t depth, uint64_t br
     if (nTrials > 1 && availThreads > 1) {
         pool.ParallelIndex(nTrials, [&](int32_t t) {
             uint64_t s = HashU64(baseSeed ^ (static_cast<uint64_t>(t + 1) * 0xbf58476d1ce4e5b9ULL));
-            trials[t] = BisectMultilevelSingle(sub.g, s, maxImbal, useWideFlow);
+            trials[t] = BisectMultilevelSingle(sub.g, s, maxImbal, useWideFlow, cfg.wideFlowAllDepths, cfg.edgeFmBeforeCover);
         });
     } else {
         for (int32_t t = 0; t < nTrials; ++t) {
             uint64_t s = HashU64(baseSeed ^ (static_cast<uint64_t>(t + 1) * 0xbf58476d1ce4e5b9ULL));
-            trials[t] = BisectMultilevelSingle(sub.g, s, maxImbal, useWideFlow);
+            trials[t] = BisectMultilevelSingle(sub.g, s, maxImbal, useWideFlow, cfg.wideFlowAllDepths, cfg.edgeFmBeforeCover);
         }
     }
 
@@ -1845,11 +1954,11 @@ inline void NestedDissectionRecursive(Subproblem sub, int32_t depth, uint64_t br
     }
 
     if (bestT == -1 || trials[bestT].wS > (sub.g.totalWeight * 65) / 100) {
-        OrderLeafHaloMD(sub.g, sub.nHalo, sub.haloWgt, sub.haloPtr, sub.haloIds, sub.localToCore, outOrder, false);
+        OrderLeafHaloMD(sub.g, sub.nHalo, sub.haloWgt, sub.haloPtr, sub.haloIds, sub.localToCore, outOrder, 0);
         return;
     }
 
-    // Partition-preserving V-Cycle refinement on top 2 levels (monotonically improves 3D separators!)
+    // Partition-preserving V-Cycle refinement on top 2 levels (monotonically improves separators!)
     if (cfg.enableVCycle && depth <= 1 && n >= 2000 && avgDeg < 150.0) {
         RefineBisectionVCycle(sub.g, trials[bestT], HashU64(baseSeed ^ 0xabcdef0123456789ULL), maxImbal, useWideFlow);
     }
@@ -1873,42 +1982,59 @@ inline void NestedDissectionRecursive(Subproblem sub, int32_t depth, uint64_t br
         std::swap(sub, empty);
     }
 
-    // Order separator S into [cntA + cntB, n): recursive ND if large (> 400), else Connected-Front Halo-MD!
-    if (cntS > 0) {
+    auto orderSep = [&](int32_t sepThreads) {
+        if (cntS <= 0) return;
         if (cntS > 400 && depth < 16) {
             NestedDissectionRecursive(std::move(subS), depth + 2, (branchId * 3ULL) + 7ULL,
-                                      pool, std::max<int32_t>(1, availThreads / 2), cfg, outOrder + cntA + cntB);
+                                      pool, sepThreads, cfg, outOrder + cntA + cntB);
         } else {
             OrderLeafHaloMD(subS.g, subS.nHalo, subS.haloWgt, subS.haloPtr, subS.haloIds,
-                            subS.localToCore, outOrder + cntA + cntB, cfg.connectedLeaf);
+                            subS.localToCore, outOrder + cntA + cntB, cfg.softFrontBonus);
             Subproblem emptyS;
             std::swap(subS, emptyS);
         }
-    }
+    };
 
-    int32_t childThreads = std::max<int32_t>(1, availThreads / 2);
-    if (availThreads > 1 && cntA > 200 && cntB > 200) {
-        pool.ParallelIndex(2, [&](int32_t sideIdx) {
-            if (sideIdx == 0) {
+    if (availThreads >= 3 && cntS > 400 && cntA > 200 && cntB > 200) {
+        int32_t tS = std::max<int32_t>(1, availThreads / 4);
+        int32_t tAB = std::max<int32_t>(1, (availThreads - tS) / 2);
+        pool.ParallelIndex(3, [&](int32_t taskIdx) {
+            if (taskIdx == 0) {
                 NestedDissectionRecursive(std::move(subA), depth + 1, (branchId << 1) | 1ULL,
-                                          pool, childThreads, cfg, outOrder);
-            } else {
+                                          pool, tAB, cfg, outOrder);
+            } else if (taskIdx == 1) {
                 NestedDissectionRecursive(std::move(subB), depth + 1, (branchId << 1) | 2ULL,
-                                          pool, childThreads, cfg, outOrder + cntA);
+                                          pool, tAB, cfg, outOrder + cntA);
+            } else {
+                orderSep(tS);
             }
         });
     } else {
-        NestedDissectionRecursive(std::move(subA), depth + 1, (branchId << 1) | 1ULL,
-                                  pool, 1, cfg, outOrder);
-        NestedDissectionRecursive(std::move(subB), depth + 1, (branchId << 1) | 2ULL,
-                                  pool, 1, cfg, outOrder + cntA);
+        orderSep(std::max<int32_t>(1, availThreads / 2));
+        int32_t childThreads = std::max<int32_t>(1, availThreads / 2);
+        if (availThreads > 1 && cntA > 200 && cntB > 200) {
+            pool.ParallelIndex(2, [&](int32_t sideIdx) {
+                if (sideIdx == 0) {
+                    NestedDissectionRecursive(std::move(subA), depth + 1, (branchId << 1) | 1ULL,
+                                              pool, childThreads, cfg, outOrder);
+                } else {
+                    NestedDissectionRecursive(std::move(subB), depth + 1, (branchId << 1) | 2ULL,
+                                              pool, childThreads, cfg, outOrder + cntA);
+                }
+            });
+        } else {
+            NestedDissectionRecursive(std::move(subA), depth + 1, (branchId << 1) | 1ULL,
+                                      pool, 1, cfg, outOrder);
+            NestedDissectionRecursive(std::move(subB), depth + 1, (branchId << 1) | 2ULL,
+                                      pool, 1, cfg, outOrder + cntA);
+        }
     }
 }
 
 }  // namespace detail
 
-inline std::vector<int32_t> OrderCoreGraph(const WeightedGraph& core, ScopedThreadPool& pool,
-                                           bool has2x2Pairs = false) {
+inline std::vector<int32_t> OrderCoreGraph(const WeightedGraph& core, const SmoOptions& opts,
+                                           ScopedThreadPool& pool, bool has2x2Pairs = false) {
     const int32_t n = core.n;
     std::vector<int32_t> order;
     order.reserve(static_cast<size_t>(n));
@@ -1949,7 +2075,7 @@ inline std::vector<int32_t> OrderCoreGraph(const WeightedGraph& core, ScopedThre
         compOffset[c + 1] = compOffset[c] + static_cast<int32_t>(comps[c].size());
     }
 
-    const detail::NdConfig cfg = detail::LoadNdConfig(has2x2Pairs);
+    const detail::NdConfig cfg = detail::BuildNdConfig(opts, has2x2Pairs);
     std::vector<int32_t> g2l(static_cast<size_t>(n), -1);
 
     for (size_t c = 0; c < comps.size(); ++c) {

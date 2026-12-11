@@ -1,7 +1,6 @@
 #ifndef NCS_EXT_SMO_MATCHING_HPP
 #define NCS_EXT_SMO_MATCHING_HPP
 
-#include "NcsLdlSmoExport.h"
 #include "smo_types.hpp"
 
 #include <algorithm>
@@ -17,6 +16,8 @@ struct MatchingResult {
     std::vector<double> scaleFactors;  // length n, original index space, strictly finite and > 0
     int32_t num2x2Pairs = 0;
     bool usedMc64 = false;
+    bool hasWeakSlacks = false;        // true on barrier-regularized IPM KKT (Ruiz fast-path or z0==0 MC64)
+    double zeroDiagFrac = 0.0;         // fraction of rows with structurally zero diagonal
 };
 
 namespace detail {
@@ -102,12 +103,12 @@ struct IndexedMinHeap {
 };
 
 // Fast parallel symmetric Ruiz infinity-norm equilibration: scales A so max_j |s_i A_ij s_j| ~= 1.
-inline void SymmetricRuizScaling(const NcsLdlSmoInput* input, ScopedThreadPool& pool,
+inline void SymmetricRuizScaling(const SmoInputView& input, ScopedThreadPool& pool,
                                  std::vector<double>& scale, int32_t maxIters = 10) {
-    const int32_t n = input->n;
-    const int64_t* ptr = input->ptr;
-    const int32_t* ids = input->ids;
-    const double* val = input->val;
+    const int32_t n = input.n;
+    const int64_t* ptr = input.ptr;
+    const int32_t* ids = input.ids;
+    const double* val = input.val;
     scale.assign(static_cast<size_t>(n), 1.0);
     std::vector<double> rowMax(static_cast<size_t>(n), 0.0);
 
@@ -141,11 +142,12 @@ inline void SymmetricRuizScaling(const NcsLdlSmoInput* input, ScopedThreadPool& 
 
 }  // namespace detail
 
-inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, ScopedThreadPool& pool) {
-    const int32_t n = input->n;
-    const int64_t* ptr = input->ptr;
-    const int32_t* ids = input->ids;
-    const double* val = input->val;
+inline MatchingResult ComputeAdaptiveMatching(const SmoInputView& input, const SmoOptions& opts,
+                                              ScopedThreadPool& pool) {
+    const int32_t n = input.n;
+    const int64_t* ptr = input.ptr;
+    const int32_t* ids = input.ids;
+    const double* val = input.val;
 
     MatchingResult res;
     res.partner.resize(static_cast<size_t>(n));
@@ -195,22 +197,32 @@ inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, Scope
         denseHubCnt = 0;
     }
 
+    int32_t zeroDiagCnt = 0;
     int32_t totalBadDiag = 0;
     int32_t sparseBadDiag = 0;
     for (int32_t i = 0; i < n; ++i) {
-        // Trigger MC64 only for structurally zero or machine-epsilon diagonals (avoids perturbing CurlCurl!).
-        bool bad = (diagAbs[i] == 0.0) || (rowMax[i] > 0.0 && diagAbs[i] < 1e-13 * rowMax[i]);
+        if (diagAbs[i] == 0.0) ++zeroDiagCnt;
+    }
+    res.zeroDiagFrac = static_cast<double>(zeroDiagCnt) / std::max<int32_t>(1, n);
+    // Use 1e-13 when structural zero diagonals exist (keeps boyd1 on Ruiz fast-path);
+    // use opts.mc64WeakDiagRatio (1e-8) when z0==0 to detect late-stage barrier-regularized IPM KKT.
+    const double weakRatio = (zeroDiagCnt > 0) ? 1e-13 : opts.mc64WeakDiagRatio;
+    for (int32_t i = 0; i < n; ++i) {
+        bool bad = (diagAbs[i] == 0.0) || (rowMax[i] > 0.0 && diagAbs[i] < weakRatio * rowMax[i]);
         if (bad) {
             ++totalBadDiag;
             if (!isDenseHub[i]) ++sparseBadDiag;
         }
     }
 
-    // Fast path 1: No structural zero diagonals.
-    // On barrier-regularized IPM KKT matrices (e.g., Schenk_IBMNA c-64..c-big), diagonals are
-    // nonzero (1e-8..1e-4) but orders of magnitude smaller than off-diagonals: apply fast parallel
-    // Symmetric Ruiz equilibration (zero 2x2 fill overhead!) when weak diagonals or wide dynamic range appear.
-    if (totalBadDiag == 0) {
+    // When all diagonals are structurally nonzero (z0 == 0), only trigger MC64 if a nontrivial fraction
+    // of sparse rows are severely weak (e.g. late-stage IPM KKT c-64/70/71/72/73b/c-big), keeping
+    // mildly regularized matrices (c-67, c-73) on the zero-fill Ruiz fast-path.
+    const bool skipMc64Mild = (zeroDiagCnt == 0) &&
+        (sparseBadDiag < std::max<int32_t>(1, static_cast<int32_t>(opts.mc64MinWeakFrac * static_cast<double>(n))));
+
+    // Fast path 1: No zero diagonals and weak-diagonal count below MC64 threshold.
+    if (totalBadDiag == 0 || skipMc64Mild) {
         int32_t weakDiagCnt = 0;
         double minRM = 1e300, maxRM = 0.0;
         for (int32_t i = 0; i < n; ++i) {
@@ -224,6 +236,7 @@ inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, Scope
         double dynR = (minRM > 0.0 && maxRM > 0.0) ? (maxRM / minRM) : 1.0;
         if (weakDiagCnt > n / 20 || (weakDiagCnt > 0 && dynR > 1e4)) {
             detail::SymmetricRuizScaling(input, pool, res.scaleFactors, 10);
+            res.hasWeakSlacks = (weakDiagCnt > n / 20);
         }
         return res;
     }
@@ -234,11 +247,32 @@ inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, Scope
         return res;
     }
 
+    // Once Full MC64 Path triggers on heavy saddle-point KKT (zeroDiagFrac >= 0.50), include a compact
+    // nonzero-diag bus hub block (<= 32 hubs, <= 1M hub edges, without mass deg-1 leaves; e.g. TSOPF_FS_b39_c30)
+    // in MC64 dual scaling while keeping boyd2 / HTC_336 / cond-mat-2005 / TSOPF_b300 hubs cleanly isolated!
+    if (res.zeroDiagFrac >= 0.50 && denseHubCnt > 0 && denseHubCnt <= 32) {
+        int64_t hubEdges = 0;
+        int32_t zeroHubCnt = 0;
+        int32_t deg1Cnt = 0;
+        for (int32_t i = 0; i < n; ++i) {
+            if (deg[i] == 1) ++deg1Cnt;
+            if (isDenseHub[i]) {
+                hubEdges += deg[i];
+                if (diagAbs[i] == 0.0) ++zeroHubCnt;
+            }
+        }
+        if (zeroHubCnt == 0 && deg1Cnt < n / 10 && hubEdges <= 1000000LL) {
+            std::fill(isDenseHub.begin(), isDenseHub.end(), 0);
+            denseHubCnt = 0;
+        }
+    }
+
     // Full path: Pre-Equilibrated Symmetric Duff-Koster MC64 Matching + Dual Scaling + 2x2 Cycle Decomposition.
     // Running Symmetric Ruiz equilibration BEFORE MC64 symmetrizes rowMax (~1.0 everywhere), so the MC64
     // cost matrix c(i,j) = -log|A_tilde(i,j)| is symmetric => duals u ~= v => long cycles preserve |A_s(i,j)| ~= 1!
     res.usedMc64 = true;
-    const int64_t nnz = input->nnz;
+    if (zeroDiagCnt == 0) res.hasWeakSlacks = true;
+    const int64_t nnz = input.nnz;
     std::vector<double> preScale(static_cast<size_t>(n), 1.0);
     detail::SymmetricRuizScaling(input, pool, preScale, 8);
 
@@ -324,9 +358,26 @@ inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, Scope
         if (v[j] == INF) v[j] = 0.0;
     }
 
-    // Step 3: Greedy warm-start on tight edges (prioritize low-degree rows first: Karp-Sipser boost!).
+    // Step 3: Karp-Sipser degree-ordered greedy warm-start on tight edges (low-degree rows first!).
+    std::vector<int32_t> ksOrder(static_cast<size_t>(n));
+    {
+        int32_t bCnt[32] = {0};
+        auto dbkt = [&](int32_t i) -> int32_t {
+            uint32_t d = static_cast<uint32_t>(cPtr[i + 1] - cPtr[i]);
+            int32_t b = 0;
+            while (d > 0 && b < 31) { d >>= 1; ++b; }
+            return b;
+        };
+        for (int32_t i = 0; i < n; ++i) bCnt[dbkt(i)]++;
+        int32_t bOff[32];
+        int32_t acc = 0;
+        for (int32_t b = 0; b < 32; ++b) { bOff[b] = acc; acc += bCnt[b]; }
+        for (int32_t i = 0; i < n; ++i) ksOrder[bOff[dbkt(i)]++] = i;
+    }
+
     constexpr double EPS_TIGHT = 1e-12;
-    for (int32_t i = 0; i < n; ++i) {
+    for (int32_t idx = 0; idx < n; ++idx) {
+        int32_t i = ksOrder[idx];
         if (rowToCol[i] != -1) continue;
         int32_t bestTight = -1;
         for (int64_t p = cPtr[i]; p < cPtr[i + 1]; ++p) {
@@ -346,7 +397,8 @@ inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, Scope
     }
 
     // 1-step augmenting path pass over tight edges
-    for (int32_t i = 0; i < n; ++i) {
+    for (int32_t idx = 0; idx < n; ++idx) {
+        int32_t i = ksOrder[idx];
         if (rowToCol[i] != -1) continue;
         for (int64_t p = cPtr[i]; p < cPtr[i + 1]; ++p) {
             int32_t j = cIds[p];
@@ -379,6 +431,7 @@ inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, Scope
     std::vector<int32_t> visitedCols;
     std::vector<int32_t> settledCols;
     std::vector<int32_t> settledStamp(static_cast<size_t>(n), 0);
+    std::vector<uint8_t> deadCol(static_cast<size_t>(n), 0);
     int32_t curStamp = 0;
     visitedCols.reserve(1024);
     settledCols.reserve(1024);
@@ -404,6 +457,7 @@ inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, Scope
         for (int64_t p = cPtr[root]; p < cPtr[root + 1]; ++p) {
             ++edgesRelaxed;
             int32_t j = cIds[p];
+            if (deadCol[j]) continue;
             double d = cCost[p] - uRoot - v[j];
             if (d < 0.0) d = 0.0;
             if (d >= lsp) continue;
@@ -421,7 +475,7 @@ inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, Scope
             }
         }
 
-        int64_t perRowLimit = (consecutiveFails > 16) ? 2048 : ((n > 2000000) ? 200000 : 2000000);
+        int64_t perRowLimit = (consecutiveFails > 6) ? 2048 : ((n > 2000000) ? 200000 : 2000000);
         int64_t rowSteps = 0;
         while (lsp > EPS_TIGHT && !heap.Empty() && heap.MinKey() < lsp && rowSteps < perRowLimit) {
             int32_t j = heap.PopMin();
@@ -434,7 +488,7 @@ inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, Scope
                 ++edgesRelaxed;
                 ++rowSteps;
                 int32_t j2 = cIds[p];
-                if (settledStamp[j2] == curStamp) continue;
+                if (deadCol[j2] || settledStamp[j2] == curStamp) continue;
                 double d2 = dj + cCost[p] - ui - v[j2];
                 if (d2 < dj) d2 = dj;
                 if (d2 >= lsp) continue;
@@ -476,6 +530,11 @@ inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, Scope
             colToRow[j] = root;
         } else {
             ++consecutiveFails;
+            // Exact Hall-deficiency pruning: if Dijkstra exhausted the entire reachable set without finding
+            // any unmatched column, NO column in settledCols can EVER reach a free column in future searches!
+            if (rowSteps < perRowLimit && heap.Empty()) {
+                for (int32_t sc : settledCols) deadCol[sc] = 1;
+            }
         }
 
         heap.Clear(visitedCols);
@@ -535,7 +594,8 @@ inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, Scope
         if (ab < 1e-12) return;
         double da = getScaledAbs(a, a);
         double db = getScaledAbs(b, b);
-        if (da >= 0.25 && db >= 0.25) return;
+        const double pairSkip = (zeroDiagCnt == 0) ? opts.ipmPairSkipDiag : 0.25;
+        if (da >= pairSkip && db >= pairSkip) return;
         res.partner[a] = b;
         res.partner[b] = a;
         ++res.num2x2Pairs;
@@ -591,10 +651,12 @@ inline MatchingResult ComputeAdaptiveMatching(const NcsLdlSmoInput* input, Scope
         }
     }
 
-    // Step 7: Rescue any remaining unpaired zero-diagonal rows (e.g. from odd cycles) by pairing
+    // Step 7: Rescue any remaining unpaired zero/tiny-diagonal rows (e.g. from odd cycles) by pairing
     // with the strongest available 1x1 neighbor (preferring lower degree on ties).
+    const double rescueThresh = (zeroDiagCnt == 0) ? opts.ipmPairSkipDiag : 1e-6;
     for (int32_t i = 0; i < n; ++i) {
-        if (res.partner[i] != i || isDenseHub[i] || diagAbs[i] != 0.0) continue;
+        if (res.partner[i] != i || isDenseHub[i]) continue;
+        if (diagAbs[i] != 0.0 && getScaledAbs(i, i) >= rescueThresh) continue;
         int32_t bestJ = -1;
         double bestW = 1e-6;
         int32_t bestDeg = std::numeric_limits<int32_t>::max();

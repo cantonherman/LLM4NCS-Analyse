@@ -1,14 +1,12 @@
 #ifndef NCS_EXT_SMO_PREPROCESS_HPP
 #define NCS_EXT_SMO_PREPROCESS_HPP
 
-#include "NcsLdlSmoExport.h"
 #include "smo_matching.hpp"
 #include "smo_types.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <numeric>
 #include <vector>
 
@@ -30,12 +28,13 @@ struct PreprocessedGraph {
     std::vector<int32_t> candLeafIds;
 };
 
-inline PreprocessedGraph PreprocessGraph(const NcsLdlSmoInput* input,
+inline PreprocessedGraph PreprocessGraph(const SmoInputView& input,
                                          const MatchingResult& match,
+                                         const SmoOptions& opts,
                                          ScopedThreadPool& pool) {
-    const int32_t n = input->n;
-    const int64_t* inPtr = input->ptr;
-    const int32_t* inIds = input->ids;
+    const int32_t n = input.n;
+    const int64_t* inPtr = input.ptr;
+    const int32_t* inIds = input.ids;
 
     PreprocessedGraph out;
     if (n <= 0) return out;
@@ -90,7 +89,7 @@ inline PreprocessedGraph PreprocessGraph(const NcsLdlSmoInput* input,
     } else {
         std::vector<int32_t> tmp;
         tmp.reserve(256);
-        mAdj.reserve(static_cast<size_t>(input->nnz));
+        mAdj.reserve(static_cast<size_t>(input.nnz));
         for (int32_t u = 0; u < nM; ++u) {
             tmp.clear();
             int32_t a = out.mOrig0[u];
@@ -178,7 +177,7 @@ inline PreprocessedGraph PreprocessGraph(const NcsLdlSmoInput* input,
                 if (liveDeg[v] <= 1) peelQueue.push_back(v);
             }
         }
-        if (match.num2x2Pairs == 0 && par >= 0 && mDeg[u] == 1 && mWeight[u] == 1) {
+        if (match.hasWeakSlacks && par >= 0 && mDeg[u] == 1 && mWeight[u] == 1 && mWeight[par] == 1) {
             peeledParent[u] = par;
             directLeafCnt[par]++;
         }
@@ -186,7 +185,7 @@ inline PreprocessedGraph PreprocessGraph(const NcsLdlSmoInput* input,
     }
 
     out.candLeafPtr.assign(static_cast<size_t>(nM + 1), 0);
-    if (match.num2x2Pairs == 0) {
+    if (match.hasWeakSlacks) {
         std::vector<std::vector<int32_t>> att(static_cast<size_t>(nM));
         std::vector<int32_t> keptPre;
         keptPre.reserve(out.preElimMNodes.size());
@@ -255,11 +254,7 @@ inline PreprocessedGraph PreprocessGraph(const NcsLdlSmoInput* input,
             };
             rec(rec, 0, static_cast<int32_t>(chain.size()));
         };
-        int32_t chainLeafChunk = 16;
-        if (const char* envB = std::getenv("NCS_EXT_SMO_CHAIN_B")) {
-            int32_t v = std::atoi(envB);
-            if (v >= 1 && v <= 256) chainLeafChunk = v;
-        }
+        int32_t chainLeafChunk = std::clamp<int32_t>(opts.chainLeafChunk, 1, 256);
 
         std::vector<int32_t> chainBuf;
         chainBuf.reserve(256);

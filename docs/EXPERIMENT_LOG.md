@@ -54,3 +54,34 @@
   - `TSOPF_FS_b300_c3` 扰动 `105 -> 0`（`48.2M nnzL`，反超 METIS `50.3M`）；`HTC_336_4438` 降至 `5.08M nnzL`（反超 METIS `6.11M`，0 扰动）；
   - Post-ND 1 度吸收（`upperCoreDeg <= 8`）将 `c-73` 的 `n_sup` 由 `47,669 -> 8,173`（5.8×）、`c-big` 由 `48,397 -> 13,875`（3.5×，2.4× 优于 METIS）、`c-71` 由 `12,599 -> 5,274`（优于 METIS），同时保住 FLOPs 比 METIS 低 34%–65%。
 - **独占节点 `worker01` 最终验收（`JOBID=2358`，16 线程）**：32 矩阵 KKT 几何平均对比原生 SCOTCH 实现 `Analyze` **2.38×**、`Factorize` **1.33×**、`BackSolve` **1.08×**、`Amort10` **1.69×**、`FLOPs` 降 **3.44×**；对比原生 METIS 实现 `Analyze` **1.82×**、`Factorize` **1.03×**、`Amort10` **1.25×**（28/32 胜出）、`FLOPs` 降 **1.29×**；32/32 位精确确定性通过。
+
+---
+
+## 5. 迭代 v2.1 -> v2.2：响应 Stage 3 内部集成反馈（GitHub Issue #1）
+
+内部团队在 69 矩阵公平集成测试（`perturbMagOption = 12, maxIterRefineSteps = 2, deterministicParallel = 1`，见 `docs/STAGE3_FEEDBACK_v2.1.md`）中精准定位了 4 类改进空间与 5 项交付硬要求：
+1. **15 个 KKT 矩阵回代退化（`< 0.80×` METIS）**：9 个矩阵因少量主元扰动多走了 2 步迭代精化（`c-70/71/72/73b/c-big` 51–806 扰动、`brainpc2` 3、`TSOPF_FS_b39_c30` 2、`TSOPF_FS_b300_c2` 2、`HTC_336_4438` 1），另 6 个矩阵因超节点碎片化（`n_sup` 为 METIS 的 1.7×–3.1×：`TSOPF_FS_b300_c3`、`c-64`、`a0nsdsil`、`a2nnsnsl`、`aug3dcqp`、`HTC_336_9129`）。
+2. **平面/网络/电路图填充偏大**：`fl2010`/`ca2010`/`tx2010`/`pa2010`/`ecology1`/`G3_circuit`/`finan512`/`1138_bus`/`ex9` 的 `factor_nnz` 比 METIS 高 11%–174%。
+3. **小矩阵与高密度图分析偏慢**：`mouse_gene`（0.51×）、`cond-mat-2005`（0.58×）、`1138_bus`（0.63×）、`Si41Ge41H72`（0.92×）。
+4. **交付契约**：去除 2 处 `std::memset`、去除 7 处 `std::getenv` 改用 `SmoOptions`、拆分零拷贝核心入口 `RunSmoCore` 与 ABI 打包 `PackSmoResultToAbi`、测试默认对齐 `perturbMagOption = 12` 并给出多轮波动与 $\eta_\infty$。
+
+### 受控消融过程与关键发现（统一 `--perturb_mag 12 --iter_ref 2 --det_par 1`）
+
+1. **RC1（50 矩阵阶段实测，暴露 5 处过度耦合根因）**：
+   - 在 RC1 中将全部 ZZ 对和 `hiD <= 48` 的 ZN 对设为对称并集 `mode = 2`，虽让 `c-70..c-big`/`brainpc2`/`TSOPF_FS_b300_c2` 扰动清零，但导致 `ncvxqp3/7`/`TSOPF_FS_b300_c3`/`HTC_336`/`c-70..c-big` 填充膨胀 24%–142%，且 `TSOPF_FS_b162_c4` 退化至 `prt = 5`、`HTC_336_9129` 退化至 `prt = 1`。
+   - 同步发现：将 `mc64WeakDiagRatio = 1e-8` 无条件用于 `zeroDiagCnt > 0` 使 `boyd1` 仅因 2 个弱行跌出 Ruiz 快路径（分析 `72ms -> 320ms`）；无差别清除 `denseHubCnt <= 32` 使 `boyd2` 的 11 个 9 万度枢纽进入 MC64 Dijkstra（分析 `134ms -> 588ms`）；深层全开 `deepTrials=2` + `wideFlow` 拖慢 `thermal2`/`G3_circuit` 分析并推高 `n_sup`；`maxImbal = 0.55` 挤压小世界图 `cond-mat-2005`（`18.1M -> 23.9M`）；`frontMaxAbsorb = 8` 在新 ND 序下仅吸收 `c-73` 1,486 个叶父节点（`n_sup: 8,173 -> 40,847`）。
+2. **Variant A/B/C/E/F/G/H 逐因子剥离与不变量确立**：
+   - **纯非对称低到高 `mode = 1`（Variant A）**：立刻修复 `TSOPF_FS_b162_c4`（`prt: 5 -> 0`，`9.23M`）、`HTC_336_9129`（`prt: 1 -> 0`，`12.8ms`）与 `ncvxqp3/7`（`46.5M/37.1M` 零膨胀）。
+   - **矩阵级一致 ZZ 模式不变量（Variant G/H）**：消融证实**在同一个矩阵内部混合 `mode=1` 与 `mode=2` 会引发边界主元扰动**（例如 `TSOPF_FS_b300_c3` 在 `zzSymCap=256` 混合时飙升至 `prt=104`，而全 `mode=1` 与全 `mode=2` 均为 `prt=0`；`HTC_336` 同理）。据此确立简洁的矩阵级规则：高平均度密集总线 KKT（`matAvgDeg >= 80 && heavy2x2`）统一全 ZZ `mode = 2`（`TSOPF_FS_b300_c2/c3` 双双 `prt=0`）；纯双零 OPF（`zeroDiagFrac >= 70%`）对小度 ZZ（`<=32`）用 `mode = 2`（`TSOPF_FS_b39_c30` `prt=0, 12.61M < METIS 13.11M` 且 `TSOPF_FS_b162_c4` `prt=0, 9.25M`）；其余全部 ZZ/ZN 统一纯非对称 `mode = 1`。
+   - **定向紧凑总线枢纽门控**：仅在 `zeroDiagFrac >= 0.50 && denseHubCnt <= 32 && zeroHubCnt == 0 && deg1Cnt < n/10 && hubEdges <= 1M` 时纳入 MC64，精确覆盖 `TSOPF_FS_b39_c30` 并 100% 保护 `boyd2`/`HTC_336`/`cond-mat-2005`/`TSOPF_FS_b300_*`；`zeroDiagCnt > 0` 恢复 `1e-13` 阈值令 `boyd1` 回归 Ruiz 快路径。
+   - **1×1 与重度 2×2 双轨 ND 叶子与平衡度 + `frontMaxAbsorb = 14`**：1×1 与轻量图采用 `leafN=56, leafW=72, softFrontBonus=4, maxImbal=0.58` 且深层试验/流限幅至 `depth<=4/5`（13/15 个平面/网络图填充反超 METIS，且 `cond-mat-2005` 恢复）；重度 2×2 KKT（`num2x2Pairs * 5 >= n`）保持 `leafN>=100, leafW>=120, softFrontBonus<=2, maxImbal=0.55` 以保住 2×2 Bunch-Kaufman 主元窗口（`HTC_336_4438/9129` 双双 `prt=0, slv=12.5ms`）；`frontMaxAbsorb = 14` 立刻将 `c-73` 恢复至 `n_sup = 8,754, slv = 9.62ms`（领先 METIS 3.19×）。
+
+### 独占 `worker02` 最终验收（`JOBID=2938` + `2952`，`AMD EPYC 9T24`，`perturbMagOption = 12`）
+- **16 线程全量 69 矩阵**：
+  - 对比原生 METIS（69/69）：`Analyze` **1.69×**、`Factorize` **1.05×**、**`BackSolve` 1.18×**、`总耗时(1×)` **1.53×**（61/69 胜）、`Amort5` **1.36×**、`Amort10` **1.28×**（59/69 胜）、`n_sup` **1.08×**；
+  - 对比原生 SCOTCH（68/69）：`Analyze` **1.74×**、`Factorize` **1.41×**、`BackSolve` **1.37×**、`总耗时(1×)` **1.79×**（57/68 胜）、`Amort10` **1.60×**、`factor_nnz` **1.61×**、`FLOPs` **3.06×**；
+  - 8 线程（50 矩阵）对比 METIS：`Analyze` **1.63×**、`BackSolve` **1.10×**、`Tot1` **1.50×**、`Amort10` **1.21×**；
+  - 32 线程（50 矩阵）对比 METIS：`Analyze` **1.78×**、`BackSolve` **1.10×**、`Tot1` **1.62×**、`Amort10` **1.23×**；
+  - 全部 15 个回退矩阵清零扰动（`prt=0, ir=0`），`50/50` 确定性双跑通过，最大 $\eta_\infty = 3.39\times 10^{-5} <$ METIS（$3.71\times 10^{-5}$）。
+- **默认精简测试集落地**：同步固化 `bench/lists/default_opt_guard.txt`（52 矩阵：35 优化 KKT + 17 防劣化快跑哨兵，默认 `perturbMagOption = 12`），后续迭代免跑 16 个耗时非优化巨型矩阵，单轮压测压降至 ~5 分钟。
+

@@ -248,6 +248,56 @@ struct WeightedGraph {
     int64_t NumDirectedEdges() const { return ptr.empty() ? 0 : ptr.back(); }
 };
 
+// Borrowed CSR view of a full symmetric matrix (both upper and lower entries, sorted ascending per row).
+struct SmoInputView {
+    int32_t n = 0;
+    int64_t nnz = 0;
+    const int64_t* ptr = nullptr;
+    const int32_t* ids = nullptr;
+    const double* val = nullptr;
+};
+
+// Explicit algorithmic & parallelism configuration (zero process-environment dependency).
+struct SmoOptions {
+    int32_t numThreads = 1;
+    bool deterministic = true;
+
+    // Matching & scaling thresholds
+    double mc64WeakDiagRatio = 1e-8;     // Trigger MC64 on z0==0 IPM KKT if |A_ii| < ratio * rowMax[i]
+    double mc64MinWeakFrac = 0.015;      // When z0==0 (all nonzero diag), require >=1.5% weak rows to trigger MC64
+    double ipmPairSkipDiag = 5e-8;       // On z0==0 IPM KKT, skip 2x2 pairing if both scaled diags >= threshold
+    double znHealthyDiagThresh = 0.05;   // Scaled diag threshold separating ZZ (both zero/weak) from ZN pairs
+    int32_t znSymLowDegCap = 32;         // Degree cap for symmetric ZZ fusion on pure >70% zero-diag OPF KKT
+    double zzSymMinAvgDeg = 80.0;        // Matrix avgDeg threshold for full symmetric ZZ fusion (dense bus KKT)
+    int32_t znLiftMaxDeg = 512;          // Max low-side degree for asymmetric ZN supernode fusion (0=off)
+
+    // Structural preprocessing
+    int32_t chainLeafChunk = 16;         // Balanced binary-tree leaf chunk for degree-2 chains
+    int32_t frontMaxAbsorb = 14;         // Max upper-core degree for post-ND degree-1 slack absorption
+
+    // Nested dissection & leaf ordering
+    int32_t leafN = 56;                  // ND stopping vertex count (1x1 graphs; heavy 2x2 KKT widens to >=100)
+    int64_t leafW = 72;                  // ND stopping total vertex weight (1x1 graphs; heavy 2x2 widens to >=120)
+    int32_t softFrontBonus = 4;          // Soft degree bonus for active-front vertices in Halo-MD (0=pure MMD)
+    int32_t maxTrials0 = 8;              // Parallel multi-trial cap at ND depth 0
+    int32_t deepTrials = 2;              // Multi-trial count at intermediate depths on sparse planar/network graphs
+    bool enableVCycle = true;            // Partition-preserving V-Cycle refinement
+    bool wideFlowAllDepths = true;       // Run exact wide-band min-vertex-cut flow on deep levels with small sep
+    bool edgeFmBeforeCover = true;       // Run 2-way edge-cut FM before bipartite min-vertex-cover
+    double maxImbal = 0.58;              // Max side balance ratio during vertex-separator refinement (1x1 graphs)
+};
+
+// Owned zero-copy output of RunSmoCore for direct source-level host integration.
+struct SmoCoreResult {
+    int32_t n = 0;
+    std::vector<int32_t> perm;          // perm[newIdx] = oldIdx
+    std::vector<int32_t> invPerm;       // invPerm[oldIdx] = newIdx
+    std::vector<int32_t> parent;        // Exact etree in strict DFS post-order: parent[k] in (k, n]
+    std::vector<double> scaleFactors;   // Length n, original index space, strictly finite & > 0
+    std::vector<int64_t> patternPtr;    // Length n + 1, CSR row pointers of post-ordered symmetric pattern
+    std::vector<int32_t> patternIds;    // Length patternPtr[n], sorted ascending per row, symmetric
+};
+
 }  // namespace ncs_ext_smo
 
 #endif  // NCS_EXT_SMO_TYPES_HPP

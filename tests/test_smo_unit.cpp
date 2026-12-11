@@ -184,6 +184,25 @@ static void RunAndVerify(const char* label, const TestMatrix& tm, int32_t thread
         assert(std::memcmp(r1->patternIds, r2->patternIds, static_cast<size_t>(r1->patternNnz) * sizeof(int32_t)) == 0);
     }
 
+    // Also verify zero-copy RunSmoCore produces bit-exact identical arrays + exact invPerm!
+    ncs_ext_smo::SmoInputView view{in.n, in.nnz, in.ptr, in.ids, in.val};
+    ncs_ext_smo::SmoOptions opts{};
+    opts.numThreads = threads;
+    opts.deterministic = true;
+    ncs_ext_smo::SmoCoreResult core;
+    int rcCore = ncs_ext_smo::RunSmoCore(view, opts, core);
+    assert(rcCore == NCS_LDL_RETCODE_SUCCESS);
+    assert(core.n == tm.n);
+    assert(static_cast<int32_t>(core.perm.size()) == tm.n);
+    assert(static_cast<int32_t>(core.invPerm.size()) == tm.n);
+    assert(static_cast<int64_t>(core.patternIds.size()) == r1->patternNnz);
+    for (int32_t k = 0; k < tm.n; ++k) {
+        assert(core.perm[k] == r1->perm[k]);
+        assert(core.invPerm[core.perm[k]] == k);
+        assert(core.parent[k] == r1->parent[k]);
+        assert(core.scaleFactors[k] == r1->scaleFactors[k]);
+    }
+
     std::free(r1);
     std::free(r2);
     std::printf("[PASS] %-30s (n=%d, nnz=%lld, threads=%d)\n", label, tm.n, (long long)in.nnz, threads);

@@ -8,7 +8,8 @@ import time
 CSV_HEADER = (
     "name,impl,n,nnz_upper,threads,nrhs,analyze_ms,fact_ms,solve_ms,"
     "tot1_ms,amort5_ms,amort10_ms,factor_nnz,num_flops,n_sup,sup_height,"
-    "max_sup_sz,perturb_pivots,singularities,ir_steps,rel_res,rss_mb,det_exact"
+    "max_sup_sz,perturb_pivots,singularities,ir_steps,rel_res,berr_inf,rss_mb,"
+    "det_exact,repeats,ana_spread_ms,fct_spread_ms,slv_spread_ms"
 )
 
 def parse_matrix_list(path):
@@ -32,11 +33,13 @@ def main():
     ap.add_argument("--matching", type=int, default=1)
     ap.add_argument("--threads", type=int, default=16)
     ap.add_argument("--nrhs", type=int, default=1)
+    ap.add_argument("--repeats", type=int, default=1)
     ap.add_argument("--fact_rounds", type=int, default=1)
     ap.add_argument("--solve_rounds", type=int, default=3)
     ap.add_argument("--iter_ref", type=int, default=2)
+    ap.add_argument("--perturb_mag", type=int, default=12)
     ap.add_argument("--stable_order", type=int, default=1)
-    ap.add_argument("--det_par", type=int, default=0)
+    ap.add_argument("--det_par", type=int, default=1)
     ap.add_argument("--det_check", type=int, default=0)
     ap.add_argument("--strict", type=int, default=0)
     ap.add_argument("--timeout", type=int, default=120)
@@ -62,9 +65,11 @@ def main():
                 "--matching", str(args.matching),
                 "--threads", str(args.threads),
                 "--nrhs", str(args.nrhs),
+                "--repeats", str(args.repeats),
                 "--fact_rounds", str(args.fact_rounds),
                 "--solve_rounds", str(args.solve_rounds),
                 "--iter_ref", str(args.iter_ref),
+                "--perturb_mag", str(args.perturb_mag),
                 "--stable_order", str(args.stable_order),
                 "--det_par", str(args.det_par),
                 "--det_check", str(args.det_check),

@@ -12,120 +12,89 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <vector>
 
 namespace ncs_ext_smo {
 
 inline size_t AlignUp8(size_t x) { return (x + 7u) & ~static_cast<size_t>(7u); }
 
-// Full zero-dependency C++17 SMO core pipeline:
-//   1. Adaptive MC64 Weighted Matching + Dual/Ruiz Scaling + 2x2 Cycle Decomposition
-//   2. Structural Reduction (Dense Hub Isolation + Exact Deg-1/Deg-2 Chain Reduction + Exact Twin Compression)
-//   3. Parallel Multilevel Nested Dissection (Multi-Trial Top Cuts + Bipartite Min-Cover + FM + Wide-Flow + Halo-MD)
-//   4. Symmetric 2x2 Pattern Completion + Exact Liu Etree + Size-Sorted DFS Post-Order
-//   5. Single-malloc-block 8-byte-aligned ABI packing (zero access to ctx->reserved[])
-inline int RunExternalSmo(const NcsLdlSmoInput* input, NcsLdlSmoResult** out,
-                          const NcsLdlSmoContext* ctx) {
-    if (!out) return NCS_LDL_RETCODE_INTERNAL_ERROR;
-    *out = nullptr;
-    if (!input || !ctx) return NCS_LDL_RETCODE_INTERNAL_ERROR;
-    if (input->magic != NCS_LDL_SMO_MAGIC || input->version != NCS_LDL_SMO_VERSION ||
-        input->scalarType != NCS_LDL_SMO_SCALAR_REAL_DOUBLE) {
-        return NCS_LDL_RETCODE_NOT_IMPLEMENTED;
-    }
-
-    const int32_t n = input->n;
-    const int64_t nnz = input->nnz;
+// Core zero-dependency C++17 SMO pipeline (zero-copy output directly into SmoCoreResult):
+//   1. Adaptive Pre-Equilibrated MC64 Matching + Dual/Ruiz Scaling + 2x2 Cycle Decomposition
+//   2. Structural Reduction (Dense Hub Isolation + Exact Deg-1/Deg-2 Chain Reduction + Twin Compression)
+//   3. Parallel Multilevel Nested Dissection (Multi-Trial + Edge-FM + Bipartite Min-Cover + 2S/1S FM + Wide-Flow + Halo-MD)
+//   4. Selective Asymmetric Low-to-High 2x2 Supernode Lift + Exact Liu Etree + Size-Sorted DFS Post-Order
+inline int RunSmoCore(const SmoInputView& input, const SmoOptions& opts, SmoCoreResult& out) {
+    out = SmoCoreResult{};
+    const int32_t n = input.n;
+    const int64_t nnz = input.nnz;
     if (n < 0 || nnz < 0) return NCS_LDL_RETCODE_INTERNAL_ERROR;
-    if (n > 0 && (!input->ptr || (nnz > 0 && (!input->ids || !input->val)))) {
+    if (n > 0 && (!input.ptr || (nnz > 0 && (!input.ids || !input.val)))) {
         return NCS_LDL_RETCODE_INTERNAL_ERROR;
     }
 
-    // Honor ctx->numThreads (never read or write ctx->reserved[]).
-    int32_t reqThreads = (ctx->numThreads > 0) ? ctx->numThreads : 1;
-    int32_t hwThreads = static_cast<int32_t>(std::thread::hardware_concurrency());
-    if (hwThreads > 0 && reqThreads > hwThreads) reqThreads = hwThreads;
-    // Avoid thread-pool spawn overhead on tiny matrices
-    int32_t poolThreads = (n >= 2048) ? reqThreads : 1;
-    ScopedThreadPool pool(poolThreads);
-
-    // Handle trivial n == 0 or n == 1
+    out.n = n;
     if (n <= 1) {
-        size_t off = AlignUp8(sizeof(NcsLdlSmoResult));
-        size_t offPerm = off;    off = AlignUp8(off + static_cast<size_t>(n) * sizeof(int32_t));
-        size_t offParent = off;  off = AlignUp8(off + static_cast<size_t>(n) * sizeof(int32_t));
-        size_t offScale = off;   off = AlignUp8(off + static_cast<size_t>(n) * sizeof(double));
-        size_t offPatPtr = off;  off = AlignUp8(off + static_cast<size_t>(n + 1) * sizeof(int64_t));
-        size_t offPatIds = off;  off = AlignUp8(off + static_cast<size_t>(nnz) * sizeof(int32_t));
-
-        void* block = std::malloc(off);
-        if (!block) return NCS_LDL_RETCODE_INTERNAL_ERROR;
-        std::memset(block, 0, sizeof(NcsLdlSmoResult));
-        auto* res = reinterpret_cast<NcsLdlSmoResult*>(block);
-        auto* base = reinterpret_cast<uint8_t*>(block);
-        auto* permOut = reinterpret_cast<int32_t*>(base + offPerm);
-        auto* parentOut = reinterpret_cast<int32_t*>(base + offParent);
-        auto* scaleOut = reinterpret_cast<double*>(base + offScale);
-        auto* patPtrOut = reinterpret_cast<int64_t*>(base + offPatPtr);
-        auto* patIdsOut = reinterpret_cast<int32_t*>(base + offPatIds);
-
+        out.perm.resize(static_cast<size_t>(n));
+        out.invPerm.resize(static_cast<size_t>(n));
+        out.parent.resize(static_cast<size_t>(n));
+        out.scaleFactors.resize(static_cast<size_t>(n));
         if (n == 1) {
-            permOut[0] = 0;
-            parentOut[0] = 1;
-            scaleOut[0] = 1.0;
+            out.perm[0] = 0;
+            out.invPerm[0] = 0;
+            out.parent[0] = 1;
+            out.scaleFactors[0] = 1.0;
         }
-        std::memcpy(patPtrOut, input->ptr, static_cast<size_t>(n + 1) * sizeof(int64_t));
-        if (nnz > 0) std::memcpy(patIdsOut, input->ids, static_cast<size_t>(nnz) * sizeof(int32_t));
-
-        res->magic = NCS_LDL_SMO_MAGIC;
-        res->version = NCS_LDL_SMO_VERSION;
-        res->n = n;
-        res->perm = permOut;
-        res->parent = parentOut;
-        res->scaleFactors = scaleOut;
-        res->patternNnz = nnz;
-        res->patternPtr = patPtrOut;
-        res->patternIds = patIdsOut;
-        res->_mem = block;
-        res->_memBytes = static_cast<uint64_t>(off);
-        *out = res;
+        out.patternPtr.assign(input.ptr, input.ptr + static_cast<size_t>(n + 1));
+        if (nnz > 0) {
+            out.patternIds.assign(input.ids, input.ids + static_cast<size_t>(nnz));
+        }
         return NCS_LDL_RETCODE_SUCCESS;
     }
 
+    int32_t reqThreads = (opts.numThreads > 0) ? opts.numThreads : 1;
+    int32_t hwThreads = static_cast<int32_t>(std::thread::hardware_concurrency());
+    if (hwThreads > 0 && reqThreads > hwThreads) reqThreads = hwThreads;
+
+    // Avoid spawning thread pools on tiny matrices (e.g. 1138_bus, ex9)
+    int32_t poolThreads = 1;
+    if (n >= 4096 || nnz >= 150000) {
+        int32_t scaleCap = std::max<int32_t>(n / 2048, static_cast<int32_t>(nnz / 50000));
+        poolThreads = std::min<int32_t>(reqThreads, std::max<int32_t>(1, scaleCap));
+    }
+    ScopedThreadPool pool(poolThreads);
+
     // Stage 1: Adaptive Weighted Matching & Scaling
-    MatchingResult match = ComputeAdaptiveMatching(input, pool);
+    MatchingResult match = ComputeAdaptiveMatching(input, opts, pool);
 
     // Stage 2: Structural Preprocessing (2x2 merge, dense hub isolation, deg-1/deg-2 chains, exact twin compression)
-    PreprocessedGraph prep = PreprocessGraph(input, match, pool);
+    PreprocessedGraph prep = PreprocessGraph(input, match, opts, pool);
 
-    // Stage 3: Parallel Multilevel Nested Dissection + V-Cycle + Connected-Front Halo-MD on compressed core graph
-    std::vector<int32_t> coreOrder = OrderCoreGraph(prep.core, pool, match.num2x2Pairs > 0);
+    // Stage 3: Parallel Multilevel Nested Dissection + V-Cycle + Boundary-Aware Halo-MD on compressed core graph
+    const bool heavy2x2 = (match.num2x2Pairs * 5 >= n);
+    std::vector<int32_t> coreOrder = OrderCoreGraph(prep.core, opts, pool, heavy2x2);
 
     // Stage 4: Unpack mNode ordering -> initial original vertex ordering initPerm[new] = old
-    int32_t frontMaxAbsorb = 8;
-    if (const char* s = std::getenv("NCS_EXT_SMO_FRONT_MAX")) frontMaxAbsorb = std::atoi(s);
+    const int32_t frontMaxAbsorb = opts.frontMaxAbsorb;
 
-    // Precompute scaled diagonals for 2x2 orientation & selective weak-first Low-to-High supernode lift.
+    // Precompute scaled diagonals for 2x2 orientation & selective Low-to-High supernode lift.
     std::vector<double> scaledDiag(static_cast<size_t>(n), 0.0);
     if (match.num2x2Pairs > 0) {
         pool.ParallelFor(0, n, 4096, [&](int32_t lo, int32_t hi) {
             for (int32_t i = lo; i < hi; ++i) {
-                const int32_t* beg = input->ids + input->ptr[i];
-                const int32_t* end = input->ids + input->ptr[i + 1];
+                const int32_t* beg = input.ids + input.ptr[i];
+                const int32_t* end = input.ids + input.ptr[i + 1];
                 const int32_t* it = std::lower_bound(beg, end, i);
                 if (it != end && *it == i) {
-                    int64_t idx = it - input->ids;
+                    int64_t idx = it - input.ids;
                     double si = match.scaleFactors[i];
-                    scaledDiag[i] = std::fabs(input->val[idx]) * si * si;
+                    scaledDiag[i] = std::fabs(input.val[idx]) * si * si;
                 }
             }
         });
     }
 
-    // Post-ND front-guarded degree-1 slack absorption (for barrier-regularized IPM KKT like c-64..c-big):
-    // absorb a direct degree-1 leaf right AFTER its core parent ONLY when the parent sits in a low-front
-    // region (upperCoreDeg <= frontMaxAbsorb and outside top separator suffix), collapsing n_sup by 3-8x
-    // without inflating top-separator FLOPs!
+    // Post-ND front-guarded degree-1 slack absorption (ONLY when Ruiz fast-path detected weak slacks).
     std::vector<uint8_t> absorbParent(static_cast<size_t>(prep.nM), 0);
     std::vector<int32_t> extraPreLeaves;
     if (!prep.candLeafIds.empty()) {
@@ -143,8 +112,8 @@ inline int RunExternalSmo(const NcsLdlSmoInput* input, NcsLdlSmoResult** out,
             int32_t origU = prep.mOrig0[mId];
             int32_t posU = origToPos[origU];
             int32_t upperDeg = 0;
-            for (int64_t p = input->ptr[origU]; p < input->ptr[origU + 1]; ++p) {
-                int32_t nb = input->ids[p];
+            for (int64_t p = input.ptr[origU]; p < input.ptr[origU + 1]; ++p) {
+                int32_t nb = input.ids[p];
                 if (nb != origU && origToPos[nb] > posU) ++upperDeg;
             }
             bool inLowFront = (frontMaxAbsorb > 0) && (upperDeg <= frontMaxAbsorb) &&
@@ -162,33 +131,53 @@ inline int RunExternalSmo(const NcsLdlSmoInput* input, NcsLdlSmoResult** out,
     std::vector<int32_t> initPerm;
     initPerm.reserve(static_cast<size_t>(n));
     std::vector<int32_t> pairPeer(static_cast<size_t>(n), -1);
-    std::vector<uint8_t> needLiftPair(static_cast<size_t>(n), 0);
+    // Per-pair completion mode:
+    //   pairMode[k] == 0: none
+    //   pairMode[k] == 1: asymmetric low-to-high lift (posB -> posA only; isLiftLow[posB] = 1)
+    //   pairMode[k] == 2: full symmetric 2x2 union (both posA and posB share N(posA) U N(posB))
+    std::vector<uint8_t> pairMode(static_cast<size_t>(n), 0);
     std::vector<uint8_t> isLiftLow(static_cast<size_t>(n), 0);
-    int32_t numLiftPairs = 0;
+    int32_t numCompletedPairs = 0;
+
+    const double healthyThresh = opts.znHealthyDiagThresh;
+    const int64_t zzOpfSmallCap = static_cast<int64_t>(opts.znSymLowDegCap);
+    const int64_t znLiftMaxDeg = static_cast<int64_t>(opts.znLiftMaxDeg);
+    const double matAvgDeg = static_cast<double>(nnz) / std::max<int32_t>(1, n);
+    // Matrix-level consistent ZZ completion policy (avoids mixed-mode boundary perturbations and mode-2 bloat):
+    //   - High-degree dense bus KKT (matAvgDeg >= zzSymMinAvgDeg && heavy 2x2): full symmetric ZZ union (mode 2).
+    //   - Pure double-zero OPF KKT (zeroDiagFrac >= 0.70): symmetric ZZ union for hiD <= zzOpfSmallCap, else mode 1.
+    //   - All other saddle-point & IPM KKT: pure asymmetric low-to-high lift (mode 1) for both ZZ and ZN pairs!
+    const bool useSymZZ = (matAvgDeg >= opts.zzSymMinAvgDeg && match.num2x2Pairs * 4 >= n);
+    const bool pureZZOpf = (match.zeroDiagFrac >= 0.70);
 
     auto emitSingle = [&](int32_t mId) {
         int32_t a = prep.mOrig0[mId];
         int32_t b = prep.mOrig1[mId];
-        bool lift = false;
+        uint8_t mode = 0;
         if (b >= 0) {
             double da = scaledDiag[a];
             double db = scaledDiag[b];
-            int64_t degA = input->ptr[a + 1] - input->ptr[a];
-            int64_t degB = input->ptr[b + 1] - input->ptr[b];
-            bool aHealthy = (da >= 1e-3);
-            bool bHealthy = (db >= 1e-3);
-            if (aHealthy != bHealthy) {
-                // DIAG-FIRST for ZN pairs: healthy nonzero diagonal MUST go first so Schur complement
-                // fills its zero-diag partner cleanly without needing any pattern lift (patRat = 1.00x)!
-                if (bHealthy) std::swap(a, b);
-            } else if (!aHealthy && !bHealthy) {
-                // True ZZ pair (both zero/tiny diagonal): higher-degree first + selective Low-to-High lift
-                // so (hi, lo) is guaranteed to form an exact 2-column fundamental supernode!
-                if (degB > degA) std::swap(a, b);
-                lift = true;
-            } else {
-                // Both healthy: higher degree first
-                if (degB > degA) std::swap(a, b);
+            int64_t degA = input.ptr[a + 1] - input.ptr[a];
+            int64_t degB = input.ptr[b + 1] - input.ptr[b];
+            // ALWAYS order the strictly larger scaled diagonal FIRST (never place an exact-zero
+            // diagonal ahead of a nonzero diagonal!), breaking near-ties by higher degree first.
+            if (db > da * 1.05 || (std::fabs(da - db) <= 0.05 * std::max(da, db) && degB > degA)) {
+                std::swap(a, b);
+                std::swap(da, db);
+                std::swap(degA, degB);
+            }
+            bool aHealthy = (da >= healthyThresh);
+            bool bHealthy = (db >= healthyThresh);
+            int64_t hiD = std::max(degA, degB);
+            int64_t loD = std::min(degA, degB);
+            if (!aHealthy && !bHealthy) {
+                if (hiD <= 4096 || loD * 4 >= hiD) {
+                    mode = (useSymZZ || (pureZZOpf && hiD <= zzOpfSmallCap)) ? 2 : 1;
+                }
+            } else if (aHealthy != bHealthy) {
+                if (degB <= znLiftMaxDeg) {
+                    mode = 1;
+                }
             }
         }
         int32_t posA = static_cast<int32_t>(initPerm.size());
@@ -198,11 +187,11 @@ inline int RunExternalSmo(const NcsLdlSmoInput* input, NcsLdlSmoResult** out,
             initPerm.push_back(b);
             pairPeer[posA] = posB;
             pairPeer[posB] = posA;
-            if (lift) {
-                needLiftPair[posA] = 1;
-                needLiftPair[posB] = 1;
-                isLiftLow[posB] = 1;
-                ++numLiftPairs;
+            if (mode > 0) {
+                pairMode[posA] = mode;
+                pairMode[posB] = mode;
+                if (mode == 1) isLiftLow[posB] = 1;
+                ++numCompletedPairs;
             }
         }
     };
@@ -229,52 +218,59 @@ inline int RunExternalSmo(const NcsLdlSmoInput* input, NcsLdlSmoResult** out,
     std::vector<int32_t> invInitPerm(static_cast<size_t>(n), -1);
     for (int32_t k = 0; k < n; ++k) invInitPerm[initPerm[k]] = k;
 
-    // Stage 5: Build symmetric ordered pattern pat0 (pure P A P^T for healthy-first pairs;
-    // minimal strictly-symmetric Low-to-High lift ONLY for weak/zero-first 2x2 pairs!).
+    // Stage 5: Build symmetric ordered pattern pat0 (pure P A P^T or strictly-symmetric hybrid 2x2 completion).
     std::vector<int64_t> pat0Ptr(static_cast<size_t>(n + 1), 0);
     std::vector<int32_t> pat0Ids;
 
-    if (match.num2x2Pairs == 0 || numLiftPairs == 0) {
+    if (match.num2x2Pairs == 0 || numCompletedPairs == 0) {
         for (int32_t k = 0; k < n; ++k) {
             int32_t oldU = initPerm[k];
-            pat0Ptr[k + 1] = pat0Ptr[k] + (input->ptr[oldU + 1] - input->ptr[oldU]);
+            pat0Ptr[k + 1] = pat0Ptr[k] + (input.ptr[oldU + 1] - input.ptr[oldU]);
         }
         pat0Ids.resize(static_cast<size_t>(pat0Ptr[n]));
         pool.ParallelFor(0, n, 4096, [&](int32_t lo, int32_t hi) {
             for (int32_t k = lo; k < hi; ++k) {
                 int32_t oldU = initPerm[k];
                 int64_t dst = pat0Ptr[k];
-                for (int64_t p = input->ptr[oldU]; p < input->ptr[oldU + 1]; ++p) {
-                    pat0Ids[dst++] = invInitPerm[input->ids[p]];
+                for (int64_t p = input.ptr[oldU]; p < input.ptr[oldU + 1]; ++p) {
+                    pat0Ids[dst++] = invInitPerm[input.ids[p]];
                 }
                 std::sort(pat0Ids.begin() + pat0Ptr[k], pat0Ids.begin() + pat0Ptr[k + 1]);
             }
         });
     } else {
-        // Selective Weak-First Asymmetric Low-to-High Lift (strictly symmetric):
-        // lift(x) = {x, hi_x} iff isLiftLow[x]; otherwise {x}.
-        // Guarantees every weak/zero-first 2x2 pair forms an exact 2-column fundamental supernode
-        // while never copying hi's large adjacency onto lo (eliminates 2-3x KKT pattern/fill bloat!).
+        // Strictly-symmetric Hybrid 2x2 Pattern Completion:
+        // Define expansion map E(x):
+        //   - pairMode[x] == 2 (sym):       E(x) = {x, pairPeer[x]}
+        //   - pairMode[x] == 1 && isLiftLow[x]: E(x) = {x, pairPeer[x]}
+        //   - otherwise:                    E(x) = {x}
+        // Notice: u in E(v) <=> (u == v) or (pairMode[v]==2 && u==peer[v]) or (isLiftLow[v] && u==peer[v]).
+        // Define lifted edges: (k, y) in pat0 <=> exists (k0, y0) in A with k in E(k0) and y in E(y0),
+        // plus (k, pairPeer[k]) for all completed pairs. Strictly symmetric by construction!
         std::vector<std::vector<int32_t>> rows(static_cast<size_t>(n));
         pool.ParallelFor(0, n, 2048, [&](int32_t lo, int32_t hi) {
             std::vector<int32_t> buf;
             buf.reserve(128);
             for (int32_t k = lo; k < hi; ++k) {
                 buf.clear();
-                auto collectLifted = [&](int32_t oldU) {
-                    for (int64_t p = input->ptr[oldU]; p < input->ptr[oldU + 1]; ++p) {
-                        int32_t y = invInitPerm[input->ids[p]];
+                auto collectExpanded = [&](int32_t oldU) {
+                    for (int64_t p = input.ptr[oldU]; p < input.ptr[oldU + 1]; ++p) {
+                        int32_t y = invInitPerm[input.ids[p]];
                         buf.push_back(y);
-                        if (isLiftLow[y]) buf.push_back(pairPeer[y]);
+                        if (pairMode[y] == 2 || isLiftLow[y]) {
+                            buf.push_back(pairPeer[y]);
+                        }
                     }
                 };
-                collectLifted(initPerm[k]);
-                if (needLiftPair[k]) {
+                collectExpanded(initPerm[k]);
+                uint8_t mk = pairMode[k];
+                if (mk > 0) {
                     int32_t pk = pairPeer[k];
                     buf.push_back(k);
                     buf.push_back(pk);
-                    if (!isLiftLow[k]) {
-                        collectLifted(initPerm[pk]);
+                    // k in E(pk) iff pairMode[pk] == 2 OR isLiftLow[pk] (i.e. mk == 2 or !isLiftLow[k])
+                    if (mk == 2 || !isLiftLow[k]) {
+                        collectExpanded(initPerm[pk]);
                     }
                 }
                 std::sort(buf.begin(), buf.end());
@@ -323,8 +319,8 @@ inline int RunExternalSmo(const NcsLdlSmoInput* input, NcsLdlSmoResult** out,
     }
 
     // Stage 7: Liu's Subtree-Size-Sorted Iterative DFS Post-Order!
-    // Guarantees: (1) strict DFS post-order (required by SupernodalLDL!), (2) optimal supernode amalgamation,
-    // (3) every 2x2 pair (k, k+1) stays strictly adjacent with parent[newK] == newK + 1!
+    // Guarantees: (1) strict DFS post-order (required by SupernodalLDL), (2) optimal supernode amalgamation,
+    // (3) every 2x2 pair (k, k+1) stays strictly adjacent with parent[newK] == newK + 1.
     std::vector<int32_t> subtreeSz(static_cast<size_t>(n), 1);
     for (int32_t i = 0; i < n; ++i) {
         if (parent0[i] < n) subtreeSz[parent0[i]] += subtreeSz[i];
@@ -377,7 +373,60 @@ inline int RunExternalSmo(const NcsLdlSmoInput* input, NcsLdlSmoResult** out,
     }
     if (kOut != n) return NCS_LDL_RETCODE_INTERNAL_ERROR;
 
-    // Stage 8: Single-malloc-block 8-byte-aligned ABI result packing
+    // Stage 8: Emit final post-ordered result directly into SmoCoreResult (zero extra copy for source integration!)
+    out.perm.resize(static_cast<size_t>(n));
+    out.invPerm.resize(static_cast<size_t>(n));
+    out.parent.resize(static_cast<size_t>(n));
+    for (int32_t k = 0; k < n; ++k) {
+        int32_t u0 = post[k];
+        int32_t oldIdx = initPerm[u0];
+        out.perm[k] = oldIdx;
+        out.invPerm[oldIdx] = k;
+        int32_t p0 = parent0[u0];
+        out.parent[k] = (p0 == n) ? n : invPost[p0];
+    }
+    out.scaleFactors = std::move(match.scaleFactors);
+
+    out.patternPtr.resize(static_cast<size_t>(n + 1));
+    out.patternPtr[0] = 0;
+    for (int32_t k = 0; k < n; ++k) {
+        int32_t u0 = post[k];
+        out.patternPtr[k + 1] = out.patternPtr[k] + (pat0Ptr[u0 + 1] - pat0Ptr[u0]);
+    }
+
+    out.patternIds.resize(static_cast<size_t>(finalPatNnz));
+    pool.ParallelFor(0, n, 4096, [&](int32_t lo, int32_t hi) {
+        for (int32_t k = lo; k < hi; ++k) {
+            int32_t u0 = post[k];
+            int64_t dst = out.patternPtr[k];
+            for (int64_t p = pat0Ptr[u0]; p < pat0Ptr[u0 + 1]; ++p) {
+                out.patternIds[dst++] = invPost[pat0Ids[p]];
+            }
+            std::sort(out.patternIds.begin() + out.patternPtr[k],
+                      out.patternIds.begin() + out.patternPtr[k + 1]);
+        }
+    });
+
+    return NCS_LDL_RETCODE_SUCCESS;
+}
+
+// Pack SmoCoreResult into a single 8-byte-aligned malloc block for the C ABI (.so bypass plugin).
+// Uses placement new (zero std::memset).
+inline int PackSmoResultToAbi(const SmoCoreResult& core, NcsLdlSmoResult** out) {
+    if (!out) return NCS_LDL_RETCODE_INTERNAL_ERROR;
+    *out = nullptr;
+
+    const int32_t n = core.n;
+    const int64_t finalPatNnz = core.patternPtr.empty() ? 0 : core.patternPtr.back();
+    if (n < 0 || finalPatNnz < 0 ||
+        static_cast<int32_t>(core.perm.size()) != n ||
+        static_cast<int32_t>(core.parent.size()) != n ||
+        static_cast<int32_t>(core.scaleFactors.size()) != n ||
+        static_cast<int32_t>(core.patternPtr.size()) != n + 1 ||
+        static_cast<int64_t>(core.patternIds.size()) != finalPatNnz) {
+        return NCS_LDL_RETCODE_INTERNAL_ERROR;
+    }
+
     size_t off = AlignUp8(sizeof(NcsLdlSmoResult));
     size_t offPerm = off;    off = AlignUp8(off + static_cast<size_t>(n) * sizeof(int32_t));
     size_t offParent = off;  off = AlignUp8(off + static_cast<size_t>(n) * sizeof(int32_t));
@@ -387,9 +436,7 @@ inline int RunExternalSmo(const NcsLdlSmoInput* input, NcsLdlSmoResult** out,
 
     void* block = std::malloc(off);
     if (!block) return NCS_LDL_RETCODE_INTERNAL_ERROR;
-    std::memset(block, 0, sizeof(NcsLdlSmoResult));
-
-    auto* res = reinterpret_cast<NcsLdlSmoResult*>(block);
+    auto* res = new (block) NcsLdlSmoResult{};
     auto* base = reinterpret_cast<uint8_t*>(block);
     auto* permOut = reinterpret_cast<int32_t*>(base + offPerm);
     auto* parentOut = reinterpret_cast<int32_t*>(base + offParent);
@@ -397,30 +444,15 @@ inline int RunExternalSmo(const NcsLdlSmoInput* input, NcsLdlSmoResult** out,
     auto* patPtrOut = reinterpret_cast<int64_t*>(base + offPatPtr);
     auto* patIdsOut = reinterpret_cast<int32_t*>(base + offPatIds);
 
-    for (int32_t k = 0; k < n; ++k) {
-        int32_t u0 = post[k];
-        permOut[k] = initPerm[u0];
-        int32_t p0 = parent0[u0];
-        parentOut[k] = (p0 == n) ? n : invPost[p0];
+    if (n > 0) {
+        std::memcpy(permOut, core.perm.data(), static_cast<size_t>(n) * sizeof(int32_t));
+        std::memcpy(parentOut, core.parent.data(), static_cast<size_t>(n) * sizeof(int32_t));
+        std::memcpy(scaleOut, core.scaleFactors.data(), static_cast<size_t>(n) * sizeof(double));
     }
-    std::memcpy(scaleOut, match.scaleFactors.data(), static_cast<size_t>(n) * sizeof(double));
-
-    patPtrOut[0] = 0;
-    for (int32_t k = 0; k < n; ++k) {
-        int32_t u0 = post[k];
-        patPtrOut[k + 1] = patPtrOut[k] + (pat0Ptr[u0 + 1] - pat0Ptr[u0]);
+    std::memcpy(patPtrOut, core.patternPtr.data(), static_cast<size_t>(n + 1) * sizeof(int64_t));
+    if (finalPatNnz > 0) {
+        std::memcpy(patIdsOut, core.patternIds.data(), static_cast<size_t>(finalPatNnz) * sizeof(int32_t));
     }
-
-    pool.ParallelFor(0, n, 4096, [&](int32_t lo, int32_t hi) {
-        for (int32_t k = lo; k < hi; ++k) {
-            int32_t u0 = post[k];
-            int64_t dst = patPtrOut[k];
-            for (int64_t p = pat0Ptr[u0]; p < pat0Ptr[u0 + 1]; ++p) {
-                patIdsOut[dst++] = invPost[pat0Ids[p]];
-            }
-            std::sort(patIdsOut + patPtrOut[k], patIdsOut + patPtrOut[k + 1]);
-        }
-    });
 
     res->magic = NCS_LDL_SMO_MAGIC;
     res->version = NCS_LDL_SMO_VERSION;
@@ -436,6 +468,35 @@ inline int RunExternalSmo(const NcsLdlSmoInput* input, NcsLdlSmoResult** out,
 
     *out = res;
     return NCS_LDL_RETCODE_SUCCESS;
+}
+
+// External C ABI entry wrapper (calls RunSmoCore + PackSmoResultToAbi; never accesses ctx->reserved[]).
+inline int RunExternalSmo(const NcsLdlSmoInput* input, NcsLdlSmoResult** out,
+                          const NcsLdlSmoContext* ctx,
+                          const SmoOptions& baseOpts = SmoOptions{}) {
+    if (!out) return NCS_LDL_RETCODE_INTERNAL_ERROR;
+    *out = nullptr;
+    if (!input || !ctx) return NCS_LDL_RETCODE_INTERNAL_ERROR;
+    if (input->magic != NCS_LDL_SMO_MAGIC || input->version != NCS_LDL_SMO_VERSION ||
+        input->scalarType != NCS_LDL_SMO_SCALAR_REAL_DOUBLE) {
+        return NCS_LDL_RETCODE_NOT_IMPLEMENTED;
+    }
+
+    SmoInputView view{};
+    view.n = input->n;
+    view.nnz = input->nnz;
+    view.ptr = input->ptr;
+    view.ids = input->ids;
+    view.val = input->val;
+
+    SmoOptions opts = baseOpts;
+    opts.numThreads = (ctx->numThreads > 0) ? ctx->numThreads : 1;
+    opts.deterministic = (ctx->deterministic != 0);
+
+    SmoCoreResult core;
+    int rc = RunSmoCore(view, opts, core);
+    if (rc != NCS_LDL_RETCODE_SUCCESS) return rc;
+    return PackSmoResultToAbi(core, out);
 }
 
 }  // namespace ncs_ext_smo

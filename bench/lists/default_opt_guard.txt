@@ -1,0 +1,61 @@
+# Default Optimization KKT + High-ROI Anti-Regression Benchmark List (52 matrices: 35 Opt-KKT + 17 fast guards)
+# Default benchmark settings: --perturb_mag 12 --iter_ref 2 --det_par 1
+# Excludes 16 slow non-optimization giant matrices (Cube_Coup_dt0/6, Long_Coup_dt0/6, Flan_1565,
+# Ga41As41H72, Si87H76, Si41Ge41H72, Ga19As19H42, CurlCurl_3/4, GAP-road, Spielman_k300/400/500/600)
+# and optional XL nlpkkt120 (kept in bench/lists/all69.txt for full Stage 3 parity audits).
+
+# --- Optimization KKT / LP / NLP / QP / OPF / Portfolio (35 matrices) ---
+nlpkkt80 /data/shared/datasets/SuiteSparse/Schenk/nlpkkt80.mtx.gz
+kkt_power /data/shared/datasets/SuiteSparse/Zaoui/kkt_power.mtx.gz
+c-big /data/shared/datasets/SuiteSparse/Schenk_IBMNA/c-big.mtx.gz
+c-73b /data/shared/datasets/SuiteSparse/Schenk_IBMNA/c-73b.mtx.gz
+c-73 /data/shared/datasets/SuiteSparse/Schenk_IBMNA/c-73.mtx.gz
+c-72 /data/shared/datasets/SuiteSparse/GHS_indef/c-72.mtx.gz
+c-71 /data/shared/datasets/SuiteSparse/GHS_indef/c-71.mtx.gz
+c-70 /data/shared/datasets/SuiteSparse/GHS_indef/c-70.mtx.gz
+c-67 /data/shared/datasets/SuiteSparse/Schenk_IBMNA/c-67.mtx.gz
+c-64 /data/shared/datasets/SuiteSparse/Schenk_IBMNA/c-64.mtx.gz
+TSOPF_FS_b300_c3 /data/shared/datasets/SuiteSparse/TSOPF/TSOPF_FS_b300_c3.mtx.gz
+TSOPF_FS_b300_c2 /data/shared/datasets/SuiteSparse/TSOPF/TSOPF_FS_b300_c2.mtx.gz
+TSOPF_FS_b162_c4 /data/shared/datasets/SuiteSparse/TSOPF/TSOPF_FS_b162_c4.mtx.gz
+TSOPF_FS_b39_c30 /data/shared/datasets/SuiteSparse/TSOPF/TSOPF_FS_b39_c30.mtx.gz
+HTC_336_9129 /data/shared/datasets/SuiteSparse/IPSO/HTC_336_9129.mtx.gz
+HTC_336_4438 /data/shared/datasets/SuiteSparse/IPSO/HTC_336_4438.mtx.gz
+OPF_10000 /data/shared/datasets/SuiteSparse/IPSO/OPF_10000.mtx.gz
+boyd2 /data/shared/datasets/SuiteSparse/GHS_indef/boyd2.mtx.gz
+boyd1 /data/shared/datasets/SuiteSparse/GHS_indef/boyd1.mtx.gz
+blockqp1 /data/shared/datasets/SuiteSparse/GHS_indef/blockqp1.mtx.gz
+aug3dcqp /data/shared/datasets/SuiteSparse/GHS_indef/aug3dcqp.mtx.gz
+ncvxbqp1 /data/shared/datasets/SuiteSparse/GHS_indef/ncvxbqp1.mtx.gz
+ncvxqp7 /data/shared/datasets/SuiteSparse/GHS_indef/ncvxqp7.mtx.gz
+ncvxqp5 /data/shared/datasets/SuiteSparse/GHS_indef/ncvxqp5.mtx.gz
+ncvxqp3 /data/shared/datasets/SuiteSparse/GHS_indef/ncvxqp3.mtx.gz
+a0nsdsil /data/shared/datasets/SuiteSparse/GHS_indef/a0nsdsil.mtx.gz
+a2nnsnsl /data/shared/datasets/SuiteSparse/GHS_indef/a2nnsnsl.mtx.gz
+brainpc2 /data/shared/datasets/SuiteSparse/GHS_indef/brainpc2.mtx.gz
+cont-300 /data/shared/datasets/SuiteSparse/GHS_indef/cont-300.mtx.gz
+cont-201 /data/shared/datasets/SuiteSparse/GHS_indef/cont-201.mtx.gz
+d_pretok /data/shared/datasets/SuiteSparse/GHS_indef/d_pretok.mtx.gz
+turon_m /data/shared/datasets/SuiteSparse/GHS_indef/turon_m.mtx.gz
+mario002 /data/shared/datasets/SuiteSparse/GHS_indef/mario002.mtx.gz
+darcy003 /data/shared/datasets/SuiteSparse/GHS_indef/darcy003.mtx.gz
+finan512 /data/shared/datasets/SuiteSparse/Mulvey/finan512.mtx.gz
+
+# --- High-ROI Anti-Regression Guards (16 fast matrices covering planar/circuit/chain/dense/3D-FEM/tiny) ---
+fl2010 /data/shared/datasets/SuiteSparse/DIMACS10/fl2010.mtx.gz
+pa2010 /data/shared/datasets/SuiteSparse/DIMACS10/pa2010.mtx.gz
+ca2010 /data/shared/datasets/SuiteSparse/DIMACS10/ca2010.mtx.gz
+tx2010 /data/shared/datasets/SuiteSparse/DIMACS10/tx2010.mtx.gz
+ecology1 /data/shared/datasets/SuiteSparse/McRae/ecology1.mtx.gz
+thermal2 /data/shared/datasets/SuiteSparse/Schmid/thermal2.mtx.gz
+G3_circuit /data/shared/datasets/SuiteSparse/AMD/G3_circuit.mtx.gz
+1138_bus /data/shared/datasets/SuiteSparse/HB/1138_bus.mtx.gz
+Spielman_k200 /data/shared/datasets/SuiteSparse/FlowIPM22/Spielman_k200.mtx.gz
+cond-mat-2005 /data/shared/datasets/SuiteSparse/Newman/cond-mat-2005.mtx.gz
+mouse_gene /data/shared/datasets/SuiteSparse/Belcastro/mouse_gene.mtx.gz
+ex9 /data/shared/datasets/SuiteSparse/FIDAP/ex9.mtx.gz
+rail_20209 /data/shared/datasets/SuiteSparse/Oberwolfach/rail_20209.mtx.gz
+bcsstk17 /data/shared/datasets/SuiteSparse/HB/bcsstk17.mtx.gz
+cfd1 /data/shared/datasets/SuiteSparse/Rothberg/cfd1.mtx.gz
+2cubes_sphere /data/shared/datasets/SuiteSparse/Um/2cubes_sphere.mtx.gz
+CurlCurl_2 /data/shared/datasets/SuiteSparse/Bodendiek/CurlCurl_2.mtx.gz
